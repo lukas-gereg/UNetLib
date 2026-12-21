@@ -19,6 +19,7 @@ _ = Task.Run(async () =>
     while (server.IsRunning)
     {
         server.Update();
+
         await Task.Delay(10);
     }
 });

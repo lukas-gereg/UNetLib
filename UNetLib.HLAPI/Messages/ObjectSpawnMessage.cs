@@ -17,12 +17,7 @@ public class ObjectSpawnMessage : IMessageBase
         Position = reader.ReadVector3();
         Payload = reader.ReadBytesAndSize();
 
-        if (reader.Length - reader.Position < 16)
-        {
-            return;
-        }
-
-        Rotation = reader.ReadQuaternion();
+        Rotation = reader.Length - reader.Position >= 16 ? reader.ReadQuaternion() : null;
     }
 
     public void Serialize(NetworkWriter writer)

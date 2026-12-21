@@ -7,6 +7,8 @@ public class CrcMessage : IMessageBase
     public void Deserialize(NetworkReader reader)
     {
         var numScripts = reader.ReadUInt16();
+        Scripts.Clear();
+
         for (var i = 0; i < numScripts; i++)
         {
             var script = new CrcMessageEntry
@@ -21,7 +23,8 @@ public class CrcMessage : IMessageBase
 
     public void Serialize(NetworkWriter writer)
     {
-        writer.Write((ushort) Scripts.Count);
+        writer.Write(checked((ushort)Scripts.Count));
+
         foreach (var script in Scripts)
         {
             writer.Write(script.Name);

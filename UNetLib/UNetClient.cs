@@ -1,4 +1,7 @@
+using System.Buffers;
+using System.Buffers.Binary;
 using System.Net;
+using System.Net.Sockets;
 using UNetLib.Channel;
 using UNetLib.HLAPI;
 using UNetLib.HLAPI.Messages;
@@ -10,263 +13,519 @@ namespace UNetLib;
 
 public class UNetClient
 {
-    private readonly UNetServer _server;
-
-    private readonly IPEndPoint _remoteEndPoint;
-
-    private readonly ushort _connectionId;
+    [ThreadStatic] private static NetworkWriter? _messageWriter;
 
     private readonly ushort _remoteConnectionId;
-
     private readonly ushort _sessionId;
-
     private readonly ushort _pingSessionId;
 
-    private readonly BaseChannel[] _channels;
+    private readonly ChannelSet _channels;
+    private readonly SendQueue _sendQueue;
 
-    private readonly PacketAcks _packetAcks;
+    private bool _initialized;
+    private long? _lastHandshakeSend;
+    private long _lastHandshakeUpdate;
 
-    private readonly Dictionary<ushort, (byte channelId, byte[] data)> _pendingReliableMessages = new();
+    private long _lastReceiveTime;
+    private long _latestPacketOrdinal = long.MinValue;
+    private long _dataArrivals;
+    private int _receiveDepth;
+    private (long First, long Last)? _pendingAcks;
 
     private ushort _nextPacketId;
 
-    private ushort _nextMessageId = 1;
-
-    private DateTime _lastPingTime;
-
+    public IPEndPoint RemoteEndPoint { get; }
+    public ushort ConnectionId { get; }
     public ConnectionState State { get; internal set; }
 
-    public IPEndPoint RemoteEndPoint => _remoteEndPoint;
+    internal UNetServer Server { get; }
+    internal ConnectionConfig Config => Server.Config;
+    internal IUNetEventListener EventListener => Server.EventListener;
 
-    public ushort ConnectionId => _connectionId;
+    internal ushort RemoteSessionId { get; }
+    internal ConnectionRequest? PendingReconnect { get; set; }
 
-    internal PacketAcks PacketAcks => _packetAcks;
+    internal long LastQueuedPosition { get; set; }
+    internal long ExpiryCheckAfter { get; set; }
+    internal bool CanReceiveData => State == ConnectionState.Connected && _initialized;
 
-    internal ConnectionConfig Config => _server.Config;
+    internal PacketAcks PacketAcks { get; } = new();
+    internal bool UsesAcks => _channels.UsesAcks;
+    internal ushort NextMessageId => _sendQueue.NextMessageId;
+    internal bool HasReliableWindow => _sendQueue.HasReliableWindow;
 
-    internal IUNetEventListener EventListener => _server.EventListener;
+    internal BaseChannel GetChannel(byte id) => _channels[id];
 
-    public UNetClient(UNetServer server, IPEndPoint remoteEndPoint, ushort connectionId, ushort remoteConnectionId,
-        ushort sessionId, ushort remoteSessionId)
+    public UNetClient(
+        UNetServer server,
+        IPEndPoint remoteEndPoint,
+        ushort connectionId,
+        ushort remoteConnectionId,
+        ushort sessionId,
+        ushort remoteSessionId)
     {
-        _server = server;
-        _remoteEndPoint = remoteEndPoint;
-        _connectionId = connectionId;
+        Server = server;
+        RemoteEndPoint = remoteEndPoint;
+        ConnectionId = connectionId;
         _remoteConnectionId = remoteConnectionId;
+
         _sessionId = sessionId;
+        RemoteSessionId = remoteSessionId;
         _pingSessionId = ConnectionUtils.CalculateRemoteSessionId(remoteSessionId);
-        _channels = new BaseChannel[Config.Channels.Count];
 
-        for (byte i = 0; i < _channels.Length; i++)
-        {
-            var qosType = Config.GetChannelType(i);
-            _channels[i] = qosType switch
-            {
-                QosType.Unreliable => new UnreliableChannel(this, i),
-                QosType.UnreliableSequenced => new UnreliableSequencedChannel(this, i),
-                QosType.Reliable => new ReliableChannel(this, i),
-                QosType.ReliableFragmented => new ReliableFragmentedChannel(this, i),
-                QosType.ReliableSequenced => new ReliableSequencedChannel(this, i),
-                // AllCostDelivery is more or less the same as a reliable channel
-                QosType.AllCostDelivery => new ReliableChannel(this, i),
-                _ => throw new NotSupportedException($"QosType {qosType} is not supported!")
-            };
-        }
-
-        _packetAcks = new PacketAcks(Config.IsAcksLong);
-
-        _lastPingTime = DateTime.UtcNow;
+        _sendQueue = new SendQueue(this);
+        _channels = new ChannelSet(this);
+        _lastReceiveTime = Environment.TickCount64;
     }
 
-    internal void Update()
+    internal void Update() => UpdateAt(Environment.TickCount64);
+
+    internal bool HasTimedOut(long now) =>
+        _receiveDepth == 0 && now - _lastReceiveTime >= Config.DisconnectTimeout;
+
+    internal void UpdateAt(
+        long now,
+        long updateId = 0,
+        bool receiving = false,
+        bool allowDisconnect = true)
     {
-        var now = DateTime.UtcNow;
-        var elapsed = (now - _lastPingTime).TotalMilliseconds;
-
-        if (elapsed >= Config.DisconnectTimeout)
+        if (State == ConnectionState.Disconnected)
         {
-            Disconnect(DisconnectPacket.DisconnectReason.Timeout);
+            return;
+        }
+
+        // Wall-clock corrections must not age a live connection.
+        if (HasTimedOut(now))
+        {
+            // While the server is draining UDP, a fresh ping or ACK can still be queued.
+            if (allowDisconnect &&
+                (!receiving || ExpiryCheckAfter <= Server.DequeuedBytes))
+            {
+                Server.Expire(this);
+            }
+
+            return;
+        }
+
+        RetryHandshake(now, updateId);
+
+        bool queueHealthy;
+
+        lock (Server.SendLock)
+        {
+            queueHealthy = _sendQueue.TryUpdate(updateId, receiving);
+        }
+
+        // A disconnect invokes application callbacks outside the send lock.
+        if (!queueHealthy)
+        {
+            Disconnect(DisconnectPacket.DisconnectReason.MessageToLong);
         }
     }
+
+    private void RetryHandshake(long now, long updateId)
+    {
+        if (State != ConnectionState.Handshake ||
+            _lastHandshakeSend is not long sent)
+        {
+            return;
+        }
+
+        var delay = Math.Max(1L, Math.Min(Config.ResendTimeout, Config.DisconnectTimeout / 2));
+
+        if (now - sent < delay)
+        {
+            return;
+        }
+
+        // A zero timeout allows one retry per server update.
+        if (Config.ResendTimeout == 0 &&
+            updateId != 0 &&
+            _lastHandshakeUpdate >= updateId)
+        {
+            return;
+        }
+
+        _lastHandshakeUpdate = updateId;
+        SendHandshake();
+    }
+
+    internal void SendHandshake()
+    {
+        _lastHandshakeSend = Environment.TickCount64;
+
+        try
+        {
+            SendPing();
+        }
+        catch (SocketException ex)
+        {
+            Console.WriteLine($"Handshake to {RemoteEndPoint} failed: {ex.SocketErrorCode}");
+        }
+    }
+
+    internal bool MatchesPeer(SystemPacket packet) =>
+        packet.SessionId == RemoteSessionId && packet.LocalConnectionId == _remoteConnectionId;
+
+    internal bool MatchesConnection(SystemPacket packet) =>
+        MatchesPeer(packet) &&
+        packet.RemoteConnectionId == ConnectionId &&
+        (packet is not PingPacket ping ||
+         ping.RemoteSessionId == ConnectionUtils.CalculateRemoteSessionId(_sessionId));
 
     internal void ProcessPing(PingPacket incomingPing)
     {
         if (State == ConnectionState.Handshake)
         {
-            State = ConnectionState.Connected;
-            EventListener.OnClientConnected(this);
+            InitializeConnection();
         }
 
-        _lastPingTime = DateTime.UtcNow;
+        if (!CanReceiveData)
+        {
+            return;
+        }
+
+        RecordReceive(PacketOrdinal(incomingPing.PacketId));
 
         SendPing(incomingPing);
     }
 
-    internal void ProcessDataPacket(LLNetworkReader reader)
+    private void InitializeConnection()
     {
-        while (reader.Position < reader.Length)
-        {
-            var channelId = reader.ReadByte();
-            if (channelId >= _channels.Length)
-            {
-                Console.WriteLine($"Invalid channel ID {channelId} from {_remoteEndPoint}!");
-                return;
-            }
+        // Preserve Connected inside the callback, but do not acknowledge
+        // data from a nested Update until initialization succeeds.
+        State = ConnectionState.Connected;
+        _receiveDepth++;
 
-            _channels[channelId].Process(reader);
+        try
+        {
+            EventListener.OnClientConnected(this);
+            _initialized = true;
+        }
+        catch
+        {
+            Disconnect(DisconnectPacket.DisconnectReason.WrongOperation);
+            throw;
+        }
+        finally
+        {
+            _receiveDepth--;
         }
     }
 
-    internal void StoreReliableMessage(ushort messageId, byte channelId, byte[] data)
+    // Unity shares a wrapping packet counter across pings and all channels.
+    // Track it even when a particular sequenced channel is idle for a full wrap.
+    private long PacketOrdinal(ushort id)
     {
-        _pendingReliableMessages[messageId] = (channelId, data);
+        var latest = Volatile.Read(ref _latestPacketOrdinal);
+        return latest == long.MinValue ? id : latest + unchecked((short)(id - latest));
     }
 
-    internal void ProcessAcks(ushort ackMessageId, uint[] acks)
+    private void RecordReceive(long ordinal)
     {
-        var (messageIdsToResend, receivedIds) = _packetAcks.ReadIncomingAcks(ackMessageId, acks);
-
-        foreach (var receivedId in receivedIds)
-        {
-            _pendingReliableMessages.Remove(receivedId);
-        }
-
-        if (messageIdsToResend.Count == 0)
+        // Duplicates and delayed packets do not extend an idle session.
+        if (ordinal <= _latestPacketOrdinal)
         {
             return;
         }
 
-        foreach (var messageId in messageIdsToResend)
+        Volatile.Write(ref _latestPacketOrdinal, ordinal);
+        _lastReceiveTime = Environment.TickCount64;
+
+        PendingReconnect = null;
+        ExpiryCheckAfter = 0;
+    }
+
+    // A data packet starts with connection, packet and session IDs. Unity
+    // includes the ACK anchor and mask only if a reliable channel is present.
+    private const int BasicHeaderSize = 6;
+    internal const int ReliableHeaderSize = 12;
+
+    private int HeaderSize => UsesAcks ? ReliableHeaderSize : BasicHeaderSize;
+
+    internal void ReceiveDatagram(ReadOnlySpan<byte> buffer, long queuedAt)
+    {
+        if (queuedAt != 0 && !_sendQueue.HasWindow)
         {
-            if (_pendingReliableMessages.TryGetValue(messageId, out var message))
+            return;
+        }
+
+        if (buffer.Length < HeaderSize ||
+            BinaryPrimitives.ReadUInt16BigEndian(buffer[4..]) != RemoteSessionId)
+        {
+            return;
+        }
+
+        var id = BinaryPrimitives.ReadUInt16BigEndian(buffer[2..]);
+        var frames = buffer[HeaderSize..];
+
+        if (!_channels.ValidateFrames(frames) ||
+            (!UsesAcks && frames.IsEmpty))
+        {
+            return;
+        }
+
+        if (UsesAcks)
+        {
+            var anchor = BinaryPrimitives.ReadUInt16BigEndian(buffer[6..]);
+            var mask = BinaryPrimitives.ReadUInt32BigEndian(buffer[8..]);
+
+            if (queuedAt != 0)
             {
-                ResendPacket(message.channelId, message.data);
+                _sendQueue.PreviewAcks(anchor, mask, PacketOrdinal(id), queuedAt);
+                return;
+            }
+
+            ProcessAcks(anchor, mask, id);
+        }
+
+        ProcessDataPacket(frames, id);
+    }
+
+    internal void ProcessDataPacket(ReadOnlySpan<byte> frames, ushort? packetId = null)
+    {
+        // Only packets with a wire ID can renew the idle timer.
+        var packet = packetId is ushort id
+            ? new IncomingPacket(PacketOrdinal(id), ++_dataArrivals)
+            : default;
+        _receiveDepth++;
+
+        try
+        {
+            _channels.Dispatch(frames, packet);
+
+            if (packetId.HasValue && CanReceiveData)
+            {
+                RecordReceive(packet.Ordinal);
+            }
+        }
+        finally
+        {
+            _receiveDepth--;
+
+            // The datagram may have ended with an unreliable or ignored frame.
+            if (_pendingAcks.HasValue)
+            {
+                lock (Server.SendLock)
+                {
+                    FlushAcks();
+                }
             }
         }
     }
 
-    private void ResendPacket(byte channelId, byte[] data)
-    {
-        var writer = new LLNetworkWriter();
-        BuildPacketWithPayload(writer, channelId, data);
-        Send(writer);
-    }
+    internal bool SendReliablePacket(LLNetworkWriter writer) =>
+        _sendQueue.SendReliablePacket(writer, Volatile.Read(ref _latestPacketOrdinal));
 
-    internal void SendAcks()
+    internal void ProcessAcks(ushort anchor, uint mask, ushort? packetId = null)
     {
-        for (var i = 0; i < 3; i++)
+        lock (Server.SendLock)
         {
-            var writer = new LLNetworkWriter();
-            BuildPacket(writer, 0, null);
-            Send(writer);
+            var packet = packetId.HasValue
+                ? PacketOrdinal(packetId.Value)
+                : long.MaxValue;
+            _sendQueue.ProcessAcks(anchor, mask, packet);
         }
     }
 
-    internal ushort NextPacketId()
+    internal void ReleaseBuffered(int length) => _channels.ReleaseBuffered(length);
+
+    internal bool ReceiveReliableMessage(
+        BaseChannel channel,
+        ReadOnlySpan<byte> frame,
+        IncomingPacket packet,
+        out long ordinal,
+        out bool buffered)
     {
-        return _nextPacketId++;
+        var id = BinaryPrimitives.ReadUInt16BigEndian(frame[3..]);
+
+        lock (Server.SendLock)
+        {
+            var received = PacketAcks.ReceiveMessage(
+                id,
+                packet.Arrival == 0 ? null : packet.Ordinal,
+                out var acknowledge);
+
+            ordinal = PacketAcks.GetOrdinal(id);
+            buffered = received && channel.PrepareReceive(frame, ordinal);
+
+            if (!buffered || _channels.TryReserveIncoming(channel, frame, ordinal))
+            {
+                if (acknowledge)
+                {
+                    QueueAck(ordinal, packet.MoreFrames);
+                }
+
+                return received;
+            }
+        }
+
+        // Do not ACK a frame we cannot retain. Closing explicitly prevents an
+        // ordered stream from waiting forever for a message that was discarded.
+        Disconnect(DisconnectPacket.DisconnectReason.NoResources);
+
+        return false;
     }
 
-    internal ushort NextMessageId()
+    private void QueueAck(long ordinal, bool moreFrames)
     {
-        return _nextMessageId++;
+        // IDs share a mask only while the whole range fits, including across rollover.
+        if (_pendingAcks is { } ids &&
+            (ordinal - ids.First >= PacketAcks.MaskWidth ||
+             ids.Last - ordinal >= PacketAcks.MaskWidth))
+        {
+            FlushAcks();
+        }
+
+        _pendingAcks = _pendingAcks is { } pending
+            ? (Math.Min(pending.First, ordinal), Math.Max(pending.Last, ordinal))
+            : (ordinal, ordinal);
+
+        if (!moreFrames)
+        {
+            FlushAcks();
+        }
     }
 
-    public void Send(byte[] data)
+    private void FlushAcks()
     {
-        _server.Send(_remoteEndPoint, data);
+        var range = _pendingAcks;
+        _pendingAcks = null;
+
+        if (State == ConnectionState.Disconnected)
+        {
+            return;
+        }
+
+        using var batch = _sendQueue.BeginBatch();
+
+        // A duplicate may mean our previous acknowledgement was lost.
+        for (var i = 0; i < 3; i++)
+        {
+            using var packet = BeginPacket(range);
+
+            try
+            {
+                Send(packet.Writer);
+            }
+            catch (SocketException ex)
+            {
+                Console.WriteLine($"ACK to {RemoteEndPoint} failed: {ex.SocketErrorCode}");
+                break;
+            }
+        }
     }
 
-    public void Send(LLNetworkWriter writer)
+    private ushort NextPacketId()
     {
-        Send(writer.ToArray());
+        lock (Server.SendLock)
+        {
+            return _nextPacketId++;
+        }
     }
 
-    public void SendByChannel(byte[] data, byte channelId)
+    public void Send(byte[] data) => Server.TrySend(this, data);
+
+    public void Send(LLNetworkWriter writer) => Server.TrySend(this, writer.WrittenSpan);
+
+    public void SendByChannel(byte[] data, byte channelId) => SendFrame(data, channelId);
+
+    private void SendFrame(ReadOnlySpan<byte> data, byte channelId)
     {
-        _channels[channelId].Send(data);
+        lock (Server.SendLock)
+        {
+            if (State == ConnectionState.Disconnected || !Server.IsRunning)
+            {
+                return;
+            }
+
+            var channel = GetChannel(channelId);
+            var frameLimit = Math.Min(TransportFrame.MaxLength, Config.PacketSize - HeaderSize);
+            var fragmentSize = channel.ValidateSend(data.Length, frameLimit);
+
+            _sendQueue.Send(channel, data, fragmentSize);
+        }
     }
 
-    public void SendReliable(short type, IMessageBase message)
-    {
+    public void SendReliable(short type, IMessageBase message) =>
         SendByChannel(type, message, Channels.DefaultReliable);
-    }
 
-    public void SendReliable(short type, NetworkWriter networkWriter)
-    {
+    public void SendReliable(short type, NetworkWriter networkWriter) =>
         SendByChannel(type, networkWriter, Channels.DefaultReliable);
-    }
 
-    public void SendUnreliable(short type, IMessageBase message)
-    {
+    public void SendUnreliable(short type, IMessageBase message) =>
         SendByChannel(type, message, Channels.DefaultUnreliable);
-    }
 
-    public void SendUnreliable(short type, NetworkWriter networkWriter)
-    {
+    public void SendUnreliable(short type, NetworkWriter networkWriter) =>
         SendByChannel(type, networkWriter, Channels.DefaultUnreliable);
-    }
 
     public void SendByChannel(short type, IMessageBase message, byte channelId)
     {
-        var msgWriter = new NetworkWriter();
-        message.Serialize(msgWriter);
-        SendByChannel(type, msgWriter, channelId);
+        // A serializer may itself send another message on this thread.
+        var writer = _messageWriter ?? new NetworkWriter();
+        _messageWriter = null;
+
+        try
+        {
+            message.Serialize(writer);
+            SendByChannel(type, writer, channelId);
+        }
+        finally
+        {
+            writer.Reset();
+            _messageWriter = writer;
+        }
     }
 
     public void SendByChannel(short type, NetworkWriter networkWriter, byte channelId)
     {
-        var msgBuffer = networkWriter.ToArray();
-        var size = (ushort) msgBuffer.Length;
+        var payload = networkWriter.WrittenSpan;
 
-        var writer = new NetworkWriter();
-        writer.Write(size);
-        writer.Write(type);
-        writer.Write(msgBuffer);
+        if (payload.Length > ushort.MaxValue)
+        {
+            throw new SocketException((int)SocketError.MessageSize);
+        }
 
-        SendByChannel(writer.ToArray(), channelId);
+        var buffer = ArrayPool<byte>.Shared.Rent(payload.Length + 4);
+
+        try
+        {
+            var frame = buffer.AsSpan(0, payload.Length + 4);
+
+            BinaryPrimitives.WriteUInt16LittleEndian(frame, (ushort)payload.Length);
+            BinaryPrimitives.WriteInt16LittleEndian(frame[2..], type);
+
+            payload.CopyTo(frame[4..]);
+            SendFrame(frame, channelId);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
     }
 
-    public void Disconnect(DisconnectPacket.DisconnectReason reason = DisconnectPacket.DisconnectReason.Ok)
-    {
-        _server.Disconnect(this, reason);
-    }
+    public void Disconnect(DisconnectPacket.DisconnectReason reason = DisconnectPacket.DisconnectReason.Ok) =>
+        Server.Disconnect(this, reason);
 
-    private void WritePacketHeader(LLNetworkWriter writer)
+    internal PacketLease BeginPacket((long First, long Last)? acknowledge = null)
     {
-        writer.Write((ushort) 1);
+        var packet = new PacketLease();
+        var writer = packet.Writer;
+
+        // The Unity peer uses local connection ID 1 for the game server.
+        writer.Write((ushort)1);
         writer.Write(NextPacketId());
         writer.Write(_sessionId);
 
-        var (lastReceivedMessageId, acks) = _packetAcks.GetAcks();
-        writer.Write(lastReceivedMessageId);
-        writer.Write(acks[0]);
-
-        if (Config.IsAcksLong)
+        // Unity omits both ACK fields when no channel uses reliable delivery.
+        if (UsesAcks)
         {
-            writer.Write(acks[1]);
-        }
-    }
-
-    internal void BuildPacket(LLNetworkWriter writer, byte channelId, byte[]? data)
-    {
-        WritePacketHeader(writer);
-
-        if (data == null || data.Length == 0)
-        {
-            return;
+            var (lastReceivedMessageId, mask) = PacketAcks.GetAcks(acknowledge);
+            writer.Write(lastReceivedMessageId);
+            writer.Write(mask);
         }
 
-        writer.Write(channelId);
-
-        _channels[channelId].Prepare(writer, data);
-    }
-
-    internal void BuildPacketWithPayload(LLNetworkWriter writer, byte channelId, byte[] payload)
-    {
-        WritePacketHeader(writer);
-        writer.Write(channelId);
-        writer.Write(payload);
+        return packet;
     }
 
     internal void SendPing(PingPacket? incomingPing = null)
@@ -277,22 +536,25 @@ public class UNetClient
             RequestType = SystemPacket.SystemRequestType.Ping,
             PacketId = NextPacketId(),
             SessionId = _sessionId,
-            LocalConnectionId = _connectionId,
+
+            LocalConnectionId = ConnectionId,
             RemoteConnectionId = _remoteConnectionId,
-            SentPingTime = (uint) Environment.TickCount,
+
+            SentPingTime = (uint)Environment.TickCount,
             AckPingTime = incomingPing?.SentPingTime ?? 0,
-            LocalTimeCorrection = 0,// TODO
-            IntDropRate = 0,// TODO
-            ExtDropRate = 0,// TODO
+
+            // No local clock correction or drop-rate estimates are available.
+            LocalTimeCorrection = 0,
+            IntDropRate = 0,
+            ExtDropRate = 0,
             RemoteSessionId = _pingSessionId
         };
 
-        var writer = new LLNetworkWriter();
-        packet.Serialize(writer);
-        Send(writer);
+        SendSystemPacket(packet);
     }
 
-    internal void SendDisconnect(DisconnectPacket.DisconnectReason reason = DisconnectPacket.DisconnectReason.Ok)
+    internal void SendDisconnect(
+        DisconnectPacket.DisconnectReason reason = DisconnectPacket.DisconnectReason.Ok)
     {
         var packet = new DisconnectPacket
         {
@@ -300,15 +562,22 @@ public class UNetClient
             RequestType = SystemPacket.SystemRequestType.Disconnect,
             PacketId = 0,
             SessionId = _sessionId,
-            LocalConnectionId = _connectionId,
+
+            LocalConnectionId = ConnectionId,
             RemoteConnectionId = _remoteConnectionId,
+
             LibVersion = 16777472,
             Reason = reason
         };
 
-        var writer = new LLNetworkWriter();
-        packet.Serialize(writer);
-        Send(writer);
+        SendSystemPacket(packet);
+    }
+
+    private void SendSystemPacket(SystemPacket packet)
+    {
+        using var lease = new PacketLease();
+        packet.Serialize(lease.Writer);
+        Send(lease.Writer);
     }
 
     public enum ConnectionState

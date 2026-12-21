@@ -18,6 +18,11 @@ public class ProxySettings : CommandSettings
     [CommandArgument(2, "<Target Port>")]
     public required int TargetPort { get; set; }
 
+    [Description("Seconds without traffic in either direction before closing the forwarding socket.")]
+    [CommandOption("--idle-timeout <SECONDS>")]
+    [DefaultValue(60)]
+    public int IdleTimeoutSeconds { get; set; } = 60;
+
     [Description("Use long acks.")]
     [CommandOption("--long-acks")]
     [DefaultValue(false)]

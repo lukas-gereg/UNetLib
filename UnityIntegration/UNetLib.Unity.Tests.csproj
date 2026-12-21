@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Remove="Client/**/*.cs" />
+    <None Include="Client/**/*.cs" />
+    <PackageReference Include="TUnit" Version="1.13.56" />
+    <ProjectReference Include="../UNetLib/UNetLib.csproj" />
+  </ItemGroup>
+</Project>

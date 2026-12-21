@@ -17,222 +17,104 @@ public class NetworkWriter
         _writer = new BinaryWriter(_stream);
     }
 
-    public byte[] ToArray()
-    {
-        return _stream.ToArray();
-    }
+    internal ReadOnlySpan<byte> WrittenSpan => _stream.GetBuffer().AsSpan(0, (int)_stream.Length);
 
-    public void Write(char value)
+    internal void Reset()
     {
-        _writer.Write(value);
-    }
+        _stream.SetLength(0);
 
-    public void Write(byte value)
-    {
-        _writer.Write(value);
-    }
-
-    public void Write(sbyte value)
-    {
-        _writer.Write(value);
-    }
-
-    public void Write(bool value)
-    {
-        _writer.Write(value);
-    }
-
-    public void Write(byte[] value)
-    {
-        _writer.Write(value);
-    }
-
-    public void Write(short value)
-    {
-        _writer.Write(value);
-    }
-
-    public void Write(ushort value)
-    {
-        _writer.Write(value);
-    }
-
-    public void Write(int value)
-    {
-        _writer.Write(value);
-    }
-
-    public void Write(uint value)
-    {
-        _writer.Write(value);
-    }
-
-    public void Write(long value)
-    {
-        _writer.Write(value);
-    }
-
-    public void Write(ulong value)
-    {
-        _writer.Write(value);
-    }
-
-    public void Write(float value)
-    {
-        _writer.Write(value);
-    }
-
-    public void Write(double value)
-    {
-        _writer.Write(value);
-    }
-
-    public void WritePackedUInt32(uint value)
-    {
-        if (value <= 240)
+        // Keep ordinary packet buffers, but release unusually large allocations.
+        if (_stream.Capacity > 64 * 1024)
         {
-            Write((byte) value);
-            return;
+            _stream.Capacity = 0;
         }
-
-        if (value <= 2287)
-        {
-            Write((byte) ((value - 240) / 256 + 241));
-            Write((byte) ((value - 240) % 256));
-            return;
-        }
-
-        if (value <= 67823)
-        {
-            Write((byte) 249);
-            Write((byte) ((value - 2288) / 256));
-            Write((byte) ((value - 2288) % 256));
-            return;
-        }
-
-        if (value <= 16777215)
-        {
-            Write((byte) 250);
-            Write((byte) (value & 0xFF));
-            Write((byte) ((value >> 8) & 0xFF));
-            Write((byte) ((value >> 16) & 0xFF));
-            return;
-        }
-
-        // all other values of uint
-        Write((byte) 251);
-        Write((byte) (value & 0xFF));
-        Write((byte) ((value >> 8) & 0xFF));
-        Write((byte) ((value >> 16) & 0xFF));
-        Write((byte) ((value >> 24) & 0xFF));
     }
+
+    public byte[] ToArray() => _stream.ToArray();
+
+    // Unity 5.5 sends the low byte of a char. Strings use UTF-8 separately.
+    public void Write(char value) => Write(unchecked((byte)value));
+
+    public void Write(byte value) => _writer.Write(value);
+
+    public void Write(sbyte value) => _writer.Write(value);
+
+    public void Write(bool value) => _writer.Write(value);
+
+    public void Write(byte[] value) => _writer.Write(value);
+
+    public void Write(short value) => _writer.Write(value);
+
+    public void Write(ushort value) => _writer.Write(value);
+
+    public void Write(int value) => _writer.Write(value);
+
+    public void Write(uint value) => _writer.Write(value);
+
+    public void Write(long value) => _writer.Write(value);
+
+    public void Write(ulong value) => _writer.Write(value);
+
+    public void Write(float value) => _writer.Write(value);
+
+    public void Write(double value) => _writer.Write(value);
+
+    public void WritePackedUInt32(uint value) => WritePackedUInt64(value);
 
     public void WritePackedUInt64(ulong value)
     {
         if (value <= 240)
         {
-            Write((byte) value);
+            Write((byte)value);
             return;
         }
 
         if (value <= 2287)
         {
-            Write((byte) ((value - 240) / 256 + 241));
-            Write((byte) ((value - 240) % 256));
-            return;
+            value -= 240;
+            Write((byte)(241 + (value >> 8)));
+            Write((byte)value);
         }
-
-        if (value <= 67823)
+        else if (value <= 67823)
         {
-            Write((byte) 249);
-            Write((byte) ((value - 2288) / 256));
-            Write((byte) ((value - 2288) % 256));
-            return;
+            value -= 2288;
+            Write((byte)249);
+            Write((byte)(value >> 8));
+            Write((byte)value);
         }
-
-        if (value <= 16777215)
+        else
         {
-            Write((byte) 250);
-            Write((byte) (value & 0xFF));
-            Write((byte) ((value >> 8) & 0xFF));
-            Write((byte) ((value >> 16) & 0xFF));
-            return;
-        }
+            // Prefixes 250 through 255 carry 3 through 8 little-endian bytes.
+            var width = BitOperations.Log2(value) / 8 + 1;
+            Write((byte)(247 + width));
 
-        if (value <= 4294967295)
-        {
-            Write((byte) 251);
-            Write((byte) (value & 0xFF));
-            Write((byte) ((value >> 8) & 0xFF));
-            Write((byte) ((value >> 16) & 0xFF));
-            Write((byte) ((value >> 24) & 0xFF));
-            return;
+            for (int i = 0; i < width; i++)
+            {
+                Write((byte)(value >> (8 * i)));
+            }
         }
-
-        if (value <= 1099511627775)
-        {
-            Write((byte) 252);
-            Write((byte) (value & 0xFF));
-            Write((byte) ((value >> 8) & 0xFF));
-            Write((byte) ((value >> 16) & 0xFF));
-            Write((byte) ((value >> 24) & 0xFF));
-            Write((byte) ((value >> 32) & 0xFF));
-            return;
-        }
-
-        if (value <= 281474976710655)
-        {
-            Write((byte) 253);
-            Write((byte) (value & 0xFF));
-            Write((byte) ((value >> 8) & 0xFF));
-            Write((byte) ((value >> 16) & 0xFF));
-            Write((byte) ((value >> 24) & 0xFF));
-            Write((byte) ((value >> 32) & 0xFF));
-            Write((byte) ((value >> 40) & 0xFF));
-            return;
-        }
-
-        if (value <= 72057594037927935)
-        {
-            Write((byte) 254);
-            Write((byte) (value & 0xFF));
-            Write((byte) ((value >> 8) & 0xFF));
-            Write((byte) ((value >> 16) & 0xFF));
-            Write((byte) ((value >> 24) & 0xFF));
-            Write((byte) ((value >> 32) & 0xFF));
-            Write((byte) ((value >> 40) & 0xFF));
-            Write((byte) ((value >> 48) & 0xFF));
-            return;
-        }
-
-        // all other values of ulong
-        Write((byte) 255);
-        Write((byte) (value & 0xFF));
-        Write((byte) ((value >> 8) & 0xFF));
-        Write((byte) ((value >> 16) & 0xFF));
-        Write((byte) ((value >> 24) & 0xFF));
-        Write((byte) ((value >> 32) & 0xFF));
-        Write((byte) ((value >> 40) & 0xFF));
-        Write((byte) ((value >> 48) & 0xFF));
-        Write((byte) ((value >> 56) & 0xFF));
     }
 
     public void Write(string? value)
     {
-        if (value == null)
+        var length = Encoding.UTF8.GetByteCount(value.AsSpan());
+
+        if (length >= MaxStringLength)
         {
-            Write((ushort) 0);
+            throw new IndexOutOfRangeException($"Write(string) too long: {length}");
+        }
+
+        Write((ushort)length);
+
+        if (length == 0)
+        {
             return;
         }
 
-        var bytes = Encoding.UTF8.GetBytes(value);
-        if (bytes.Length >= MaxStringLength)
-        {
-            throw new IndexOutOfRangeException($"Write(string) too long: {bytes.Length}");
-        }
-
-        Write((ushort) bytes.Length);
-        Write(bytes);
+        var start = (int)_stream.Position;
+        _stream.SetLength(start + length);
+        Encoding.UTF8.GetBytes(value.AsSpan(), _stream.GetBuffer().AsSpan(start, length));
+        _stream.Position += length;
     }
 
     public void Write(Vector2 value)
@@ -267,10 +149,10 @@ public class NetworkWriter
         }
         else
         {
-            Write((float) value.R);
-            Write((float) value.G);
-            Write((float) value.B);
-            Write((float) value.A);
+            Write(value.R / 255f);
+            Write(value.G / 255f);
+            Write(value.B / 255f);
+            Write(value.A / 255f);
         }
     }
 
@@ -288,14 +170,17 @@ public class NetworkWriter
         Write(value.M12);
         Write(value.M13);
         Write(value.M14);
+
         Write(value.M21);
         Write(value.M22);
         Write(value.M23);
         Write(value.M24);
+
         Write(value.M31);
         Write(value.M32);
         Write(value.M33);
         Write(value.M34);
+
         Write(value.M41);
         Write(value.M42);
         Write(value.M43);
@@ -304,30 +189,24 @@ public class NetworkWriter
 
     public void WriteBytesAndSize(byte[]? buffer, int count)
     {
-        if (buffer == null || count == 0)
+        if ((uint)count > ushort.MaxValue || count > (buffer?.Length ?? 0))
         {
-            Write((ushort) 0);
-            return;
+            throw new ArgumentOutOfRangeException(nameof(count));
         }
 
-        Write((ushort) count);
-        Write(buffer);
+        Write((ushort)count);
+
+        if (count != 0)
+        {
+            _writer.Write(buffer!, 0, count);
+        }
     }
 
-    public void WriteBytesFull(byte[]? buffer)
-    {
-        WriteBytesAndSize(buffer, buffer?.Length ?? 0);
-    }
+    public void WriteBytesFull(byte[]? buffer) => WriteBytesAndSize(buffer, buffer?.Length ?? 0);
 
-    public void Write(NetworkInstanceId value)
-    {
-        WritePackedUInt32(value.Value);
-    }
+    public void Write(NetworkInstanceId value) => WritePackedUInt32(value.Value);
 
-    public void Write(NetworkSceneId value)
-    {
-        WritePackedUInt32(value.Value);
-    }
+    public void Write(NetworkSceneId value) => WritePackedUInt32(value.Value);
 
     public void Write(NetworkHash128 value)
     {
@@ -335,14 +214,17 @@ public class NetworkWriter
         Write(value.I1);
         Write(value.I2);
         Write(value.I3);
+
         Write(value.I4);
         Write(value.I5);
         Write(value.I6);
         Write(value.I7);
+
         Write(value.I8);
         Write(value.I9);
         Write(value.I10);
         Write(value.I11);
+
         Write(value.I12);
         Write(value.I13);
         Write(value.I14);

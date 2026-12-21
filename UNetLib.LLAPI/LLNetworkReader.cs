@@ -23,28 +23,20 @@ public class LLNetworkReader
         _reader = new BinaryReader(_stream);
     }
 
-    public byte ReadByte()
-    {
-        return _reader.ReadByte();
-    }
+    public byte ReadByte() => _reader.ReadByte();
 
-    public byte[] ReadBytes(int count)
-    {
-        return _reader.ReadBytes(count);
-    }
+    public byte[] ReadBytes(int count) => _reader.ReadBytes(count);
 
     public T ReadEnum<T>() where T : Enum
     {
-        return (T) (object) ReadByte();
+        // The wire field is always one byte. Keep the direct cast for byte-backed control packets.
+        var value = ReadByte();
+        return Enum.GetUnderlyingType(typeof(T)) == typeof(byte)
+            ? (T)(object)value
+            : (T)Enum.ToObject(typeof(T), value);
     }
 
-    public ushort ReadUInt16()
-    {
-        return (ushort) IPAddress.NetworkToHostOrder(_reader.ReadInt16());
-    }
+    public ushort ReadUInt16() => (ushort)IPAddress.NetworkToHostOrder(_reader.ReadInt16());
 
-    public uint ReadUInt32()
-    {
-        return (uint) IPAddress.NetworkToHostOrder(_reader.ReadInt32());
-    }
+    public uint ReadUInt32() => (uint)IPAddress.NetworkToHostOrder(_reader.ReadInt32());
 }

@@ -7,85 +7,63 @@ public class ReaderWriterTests
     [Test]
     public async Task ReadWrite_Byte_IsSymmetrical()
     {
-        // Arrange
-        var writer = new LLNetworkWriter();
-        const byte originalValue = 123;
+        const byte expected = 123;
+        var reader = ReadBack(writer => writer.Write(expected));
 
-        // Act
-        writer.Write(originalValue);
-        var buffer = writer.ToArray();
-        var reader = new LLNetworkReader(buffer);
-        var readValue = reader.ReadByte();
-
-        // Assert
-        await Assert.That(readValue).IsEqualTo(originalValue);
+        await Assert.That(reader.ReadByte()).IsEqualTo(expected);
     }
 
     [Test]
     public async Task ReadWrite_ByteArray_IsSymmetrical()
     {
-        // Arrange
-        var writer = new LLNetworkWriter();
-        var originalValue = new byte[] { 1, 2, 3, 4, 5 };
+        var expected = new byte[] { 1, 2, 3, 4, 5 };
+        var reader = ReadBack(writer => writer.Write(expected));
 
-        // Act
-        writer.Write(originalValue);
-        var buffer = writer.ToArray();
-        var reader = new LLNetworkReader(buffer);
-        var readValue = reader.ReadBytes(originalValue.Length);
-
-        // Assert
-        await Assert.That(readValue).IsEquivalentTo(originalValue);
+        await Assert.That(reader.ReadBytes(expected.Length)).IsEquivalentTo(expected);
     }
 
     [Test]
-    public async Task ReadWrite_Enum_IsSymmetrical()
+    public async Task ReadWrite_EnumsUseOneByteRegardlessOfBackingType()
     {
-        // Arrange
         var writer = new LLNetworkWriter();
-        const SystemPacket.SystemRequestType originalValue = SystemPacket.SystemRequestType.Ping;
+        writer.Write(QosType.ReliableSequenced);
+        writer.Write(SystemPacket.SystemRequestType.Ping);
 
-        // Act
-        writer.Write(originalValue);
         var buffer = writer.ToArray();
-        var reader = new LLNetworkReader(buffer);
-        var readValue = reader.ReadEnum<SystemPacket.SystemRequestType>();
 
-        // Assert
-        await Assert.That(readValue).IsEqualTo(originalValue);
+        await Assert.That(buffer.SequenceEqual(new byte[] { 5, 4 })).IsTrue();
+
+        var reader = new LLNetworkReader(buffer);
+
+        await Assert.That(reader.ReadEnum<QosType>()).IsEqualTo(QosType.ReliableSequenced);
+        await Assert.That(reader.ReadEnum<SystemPacket.SystemRequestType>())
+            .IsEqualTo(SystemPacket.SystemRequestType.Ping);
+        await Assert.That(reader.IsAtEnd).IsTrue();
     }
 
     [Test]
     public async Task ReadWrite_UInt16_IsSymmetrical()
     {
-        // Arrange
-        var writer = new LLNetworkWriter();
-        const ushort originalValue = 54321;
+        const ushort expected = 54321;
+        var reader = ReadBack(writer => writer.Write(expected));
 
-        // Act
-        writer.Write(originalValue);
-        var buffer = writer.ToArray();
-        var reader = new LLNetworkReader(buffer);
-        var readValue = reader.ReadUInt16();
-
-        // Assert
-        await Assert.That(readValue).IsEqualTo(originalValue);
+        await Assert.That(reader.ReadUInt16()).IsEqualTo(expected);
     }
 
     [Test]
     public async Task ReadWrite_UInt32_IsSymmetrical()
     {
-        // Arrange
+        const uint expected = 1234567890;
+        var reader = ReadBack(writer => writer.Write(expected));
+
+        await Assert.That(reader.ReadUInt32()).IsEqualTo(expected);
+    }
+
+    private static LLNetworkReader ReadBack(Action<LLNetworkWriter> write)
+    {
         var writer = new LLNetworkWriter();
-        const uint originalValue = 1234567890;
+        write(writer);
 
-        // Act
-        writer.Write(originalValue);
-        var buffer = writer.ToArray();
-        var reader = new LLNetworkReader(buffer);
-        var readValue = reader.ReadUInt32();
-
-        // Assert
-        await Assert.That(readValue).IsEqualTo(originalValue);
+        return new LLNetworkReader(writer.ToArray());
     }
 }

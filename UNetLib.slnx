@@ -4,6 +4,8 @@
   <Project Path="UNetLib.HLAPI/UNetLib.HLAPI.csproj" />
   <Project Path="UNetLib.LLAPI.Tests/UNetLib.LLAPI.Tests.csproj" />
   <Project Path="UNetLib.LLAPI/UNetLib.LLAPI.csproj" />
+  <Project Path="UNetLib.Tests/UNetLib.Tests.csproj" />
+  <Project Path="UnityIntegration/UNetLib.Unity.Tests.csproj" />
   <Project Path="UNetLib/UNetLib.csproj" />
   <Project Path="UNetProxy/UNetProxy.csproj" />
 </Solution>
