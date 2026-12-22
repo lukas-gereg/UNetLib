@@ -1,75 +1,63 @@
-using UNetLib.LLAPI;
-
 namespace UNetLib.Channel;
 
 internal sealed class ReliableSequencedChannel : BaseChannel
 {
-    private readonly SortedDictionary<byte, byte[]> _pendingMessages = new();
+    private readonly PriorityQueue<(byte Sequence, byte[] Payload), long> _pendingMessages = new();
+    private long _lastDelivered;
 
     private byte _incomingSequenceNumber = 1;
 
-    private byte _outgoingSequenceNumber = 1;
+    public ReliableSequencedChannel(UNetClient client, byte channelId)
+        : base(client, channelId, reliable: true, sequenced: true) { }
 
-    public ReliableSequencedChannel(UNetClient client, byte channelId) : base(client, channelId)
+    // A missing predecessor must be deliverable even when the queue is full.
+    public override bool PrepareReceive(ReadOnlySpan<byte> frame, long ordinal)
     {
+        return (_pendingMessages.TryPeek(out _, out var first) && first < ordinal) ||
+            !CanDeliver(frame[5], ordinal);
     }
 
-    public override void Process(LLNetworkReader reader)
+    protected override void ReceiveReliable(ReadOnlySpan<byte> frame, long ordinal, bool buffered)
     {
-        var length = reader.ReadUInt16();
-        var messageId = reader.ReadUInt16();
-        var orderedMessageId = reader.ReadByte();
+        var orderedMessageId = frame[5];
+        var payload = frame[HeaderSize..].ToArray();
 
-        var payloadLength = length - 6;
-        if (!Client.PacketAcks.ReceiveMessage(messageId))
+        if (buffered)
         {
-            SkipPayload(reader, payloadLength);
-            return;
+            _pendingMessages.Enqueue((orderedMessageId, payload), ordinal);
+        }
+        else
+        {
+            Deliver(ordinal, payload);
         }
 
-        Client.SendAcks();
+        FlushPending();
+    }
 
-        // This is the next expected message, process it and any buffered messages in order
-        if (orderedMessageId == _incomingSequenceNumber)
+    private bool CanDeliver(byte sequence, long ordinal)
+    {
+        // Only unknown IDs could hide a full cycle of this channel.
+        return sequence == _incomingSequenceNumber &&
+               !Client.PacketAcks.CouldHideSequenceCycle(_lastDelivered, ordinal);
+    }
+
+    public override void FlushPending()
+    {
+        while (Client.State != UNetClient.ConnectionState.Disconnected &&
+               _pendingMessages.TryPeek(out var next, out var ordinal) &&
+               CanDeliver(next.Sequence, ordinal))
         {
-            ReadPayload(reader, payloadLength);
-
-            _incomingSequenceNumber++;
-
-            // Process any buffered messages that can now be processed in order
-            while (_pendingMessages.TryGetValue(_incomingSequenceNumber, out var bufferedPayload))
-            {
-                _pendingMessages.Remove(_incomingSequenceNumber);
-                Client.EventListener.OnNetworkReceive(Client, new ArraySegment<byte>(bufferedPayload), ChannelId);
-                _incomingSequenceNumber++;
-            }
-        }
-        // This is a message from the future, buffer it for later processing
-        else if (orderedMessageId > _incomingSequenceNumber || _incomingSequenceNumber == 255)
-        {
-            if (!_pendingMessages.ContainsKey(orderedMessageId))
-            {
-                var payload = reader.ReadBytes(payloadLength);
-                _pendingMessages.Add(orderedMessageId, payload);
-            }
+            _pendingMessages.Dequeue();
+            Client.ReleaseBuffered(next.Payload.Length);
+            Deliver(ordinal, next.Payload);
         }
     }
 
-    public override void Prepare(LLNetworkWriter writer, byte[] data)
+    private void Deliver(long ordinal, byte[] payload)
     {
-        var messageId = Client.NextMessageId();
+        _lastDelivered = ordinal;
+        _incomingSequenceNumber++;
 
-        var payloadWriter = new LLNetworkWriter();
-
-        var length = data.Length + 6;
-        payloadWriter.Write((ushort) length);
-        payloadWriter.Write(messageId);
-        payloadWriter.Write(_outgoingSequenceNumber++);
-        payloadWriter.Write(data);
-
-        var payload = payloadWriter.ToArray();
-        writer.Write(payload);
-
-        Client.StoreReliableMessage(messageId, ChannelId, payload);
+        ReadPayload(payload);
     }
 }

@@ -1,39 +1,35 @@
-using UNetLib.LLAPI;
-
 namespace UNetLib.Channel;
 
-internal sealed class UnreliableSequencedChannel : BaseChannel
+internal sealed class UnreliableSequencedChannel(UNetClient client, byte channelId)
+    : BaseChannel(client, channelId, reliable: false, sequenced: true)
 {
-    private byte _lastOrderedMessageId;
+    private IncomingPacket? _lastPacket;
+    private byte _lastReceived;
 
-    public UnreliableSequencedChannel(UNetClient client, byte channelId) : base(client, channelId)
+    public override void Process(ReadOnlySpan<byte> frame, IncomingPacket packet)
     {
-    }
+        var orderedMessageId = frame[3];
 
-    public override void Process(LLNetworkReader reader)
-    {
-        var length = reader.ReadUInt16();
-        var orderedMessageId = reader.ReadByte();
-
-        var payloadLength = length - 4;
-
-        // Drop the packet if it's older than the last processed one
-        if (orderedMessageId <= _lastOrderedMessageId && _lastOrderedMessageId != 255)
+        if (_lastPacket is { } previous && IsLateOrDuplicate(packet, previous, orderedMessageId))
         {
-            SkipPayload(reader, payloadLength);
             return;
         }
 
-        _lastOrderedMessageId = orderedMessageId;
+        _lastPacket = packet;
+        _lastReceived = orderedMessageId;
 
-        ReadPayload(reader, payloadLength);
+        ReadPayload(frame[HeaderSize..].ToArray());
     }
 
-    public override void Prepare(LLNetworkWriter writer, byte[] data)
+    private bool IsLateOrDuplicate(IncomingPacket packet, IncomingPacket previous, byte sequence)
     {
-        var length = data.Length + 4;
-        writer.Write((ushort) length);
-        writer.Write(_lastOrderedMessageId++);
-        writer.Write(data);
+        // Only messages packed together need the short sequence comparison.
+        // A late datagram can otherwise look new after just 129 messages.
+        if (packet.Arrival == previous.Arrival)
+        {
+            return unchecked((byte)(sequence - _lastReceived)) is 0 or >= 128;
+        }
+
+        return packet.Ordinal <= previous.Ordinal;
     }
 }

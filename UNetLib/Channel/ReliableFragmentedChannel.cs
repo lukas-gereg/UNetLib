@@ -1,96 +1,115 @@
-using UNetLib.LLAPI;
+using System.Net.Sockets;
 
 namespace UNetLib.Channel;
 
 internal sealed class ReliableFragmentedChannel : BaseChannel
 {
+    // The three fragment fields follow the common five-byte reliable header.
+    private const int GroupOffset = 5;
+    private const int IndexOffset = 6;
+    private const int CountOffset = 7;
+
     private byte _nextFragmentedMessageId = 1;
 
     private readonly Dictionary<byte, FragmentedMessage> _pendingMessages = new();
+    // The connection FIFO keeps this frame at its head until all fragments are sent.
+    private int _nextIndex;
 
-    public ReliableFragmentedChannel(UNetClient client, byte channelId) : base(client, channelId)
+    internal bool HasPartialSend
+    {
+        get { return _nextIndex != 0; }
+    }
+
+    public ReliableFragmentedChannel(UNetClient client, byte channelId)
+        : base(client, channelId, reliable: true, fragmented: true)
     {
     }
 
-    public override void Process(LLNetworkReader reader)
+    protected override void ReceiveReliable(ReadOnlySpan<byte> frame, long ordinal, bool buffered)
     {
-        var length = reader.ReadUInt16();
-        var messageId = reader.ReadUInt16();
-
-        var fragmentedMessageId = reader.ReadByte();
-        var fragmentIndex = reader.ReadByte();
-        var fragmentAmount = reader.ReadByte();
-
-        var payloadLength = length - 8;
-        if (!Client.PacketAcks.ReceiveMessage(messageId))
+        var group = frame[GroupOffset];
+        if (!_pendingMessages.TryGetValue(group, out var pending))
         {
-            SkipPayload(reader, payloadLength);
-            return;
+            pending = new FragmentedMessage(frame[CountOffset]);
+            _pendingMessages.Add(group, pending);
         }
 
-        Client.SendAcks();
-
-        if (!_pendingMessages.TryGetValue(fragmentedMessageId, out var pendingMsg))
+        if (pending.AddFragment(frame[IndexOffset], frame[HeaderSize..].ToArray()))
         {
-            pendingMsg = new FragmentedMessage(fragmentAmount);
-            _pendingMessages[fragmentedMessageId] = pendingMsg;
-        }
-
-        var fragmentData = reader.ReadBytes(payloadLength);
-
-        if (pendingMsg.AddFragment(fragmentIndex, fragmentData))
-        {
-            var fullPayload = pendingMsg.Reassemble();
-            _pendingMessages.Remove(fragmentedMessageId);
-            ReadPayload(fullPayload);
+            _pendingMessages.Remove(group);
+            ReadPayload(pending.Reassemble());
         }
     }
 
-    public override void Prepare(LLNetworkWriter writer, byte[] data)
+    protected override void ValidateHeader(ReadOnlySpan<byte> frame)
     {
-        throw new NotSupportedException();
+        if (frame[IndexOffset] >= frame[CountOffset])
+        {
+            throw new InvalidDataException("Invalid fragment index.");
+        }
     }
 
-    public override void Send(byte[] data)
+    protected override ushort GetFragmentSize(int length)
     {
-        var fragmentedMessageId = _nextFragmentedMessageId++;
+        var size = Client.Config.FragmentSize;
 
-        var fragmentAmount = (byte) Math.Ceiling((double) data.Length / Client.Config.FragmentSize);
-        if (fragmentAmount == 0)
+        if (size == 0)
         {
-            // Handle the case of empty data
-            fragmentAmount = 1;
+            throw new InvalidOperationException("FragmentSize must be positive.");
         }
 
-        var dataOffset = 0;
-        for (byte i = 0; i < fragmentAmount; i++)
+        // Unity 5.5 can crash while reassembling large groups. Limit sends to
+        // the largest count verified with the player, independent of group ID.
+        const int maxFragments = 128;
+
+        if (length > maxFragments * size)
         {
-            var remainingData = data.Length - dataOffset;
-            var fragmentSize = Math.Min(Client.Config.FragmentSize, remainingData);
-
-            var messageId = Client.NextMessageId();
-
-            var payloadWriter = new LLNetworkWriter();
-
-            var length = fragmentSize + 8;
-            payloadWriter.Write((ushort) length);
-            payloadWriter.Write(messageId);
-
-            payloadWriter.Write(fragmentedMessageId);
-            payloadWriter.Write(i);
-            payloadWriter.Write(fragmentAmount);
-
-            var chunk = new byte[fragmentSize];
-            Array.Copy(data, dataOffset, chunk, 0, fragmentSize);
-            payloadWriter.Write(chunk);
-            dataOffset += fragmentSize;
-
-            var payload = payloadWriter.ToArray();
-
-            var packetWriter = new LLNetworkWriter();
-            Client.BuildPacketWithPayload(packetWriter, ChannelId, payload);
-            Client.Send(packetWriter);
-            Client.StoreReliableMessage(messageId, ChannelId, payload);
+            throw new SocketException((int)SocketError.MessageSize);
         }
+
+        return size;
+    }
+
+    public override bool TrySend(ReadOnlySpan<byte> data, ushort fragmentSize)
+    {
+        var fragmentCount = checked((byte)Math.Max(1, (data.Length + fragmentSize - 1) / fragmentSize));
+
+        while (_nextIndex < fragmentCount)
+        {
+            if (!Client.HasReliableWindow)
+            {
+                return false;
+            }
+
+            var offset = _nextIndex * fragmentSize;
+            var size = Math.Min(fragmentSize, data.Length - offset);
+
+            using var packet = BeginFrame(size);
+            packet.Frame[GroupOffset] = _nextFragmentedMessageId;
+            packet.Frame[IndexOffset] = (byte)_nextIndex;
+            packet.Frame[CountOffset] = fragmentCount;
+            data.Slice(offset, size).CopyTo(packet.Frame[HeaderSize..]);
+
+            if (!Client.SendReliablePacket(packet))
+            {
+                return false;
+            }
+
+            _nextIndex++;
+        }
+
+        _nextIndex = 0;
+
+        // Unity cycles fragment groups through 1..255 and never acknowledges group zero.
+        if (_nextFragmentedMessageId == byte.MaxValue)
+        {
+            _nextFragmentedMessageId = 1;
+        }
+        else
+        {
+            _nextFragmentedMessageId++;
+        }
+
+        return true;
     }
 }
