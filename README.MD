@@ -1,7 +1,7 @@
 # UNetLib
 
 An open source reimplementation of the old Unity UNet low (LLAPI) and high (HLAPI) level networking APIs.
-Work in progress and only tested with Unity 5.5.1f1.
+Work in progress. Tested with Unity 5.5.1f1 and the [Unity 5.5.5p1 integration tests](UnityIntegration/README.md).
 
 ## Connection callbacks
 
@@ -43,6 +43,8 @@ For each incoming datagram, the server groups reliable IDs that fit one 32-bit A
 
 Unity can combine small `Reliable` payloads. The server validates every length before applying the datagram's ACKs, then delivers each payload once. A retry of the same reliable ID gets another ACK without repeating callbacks.
 
+On Unity 5.5.5p1, a burst mixing large and small `Reliable` sends sometimes left replies missing from the UDP capture even when `NetworkTransport.Send` returned success. If this affects your game, set `config.MaxCombinedReliableMessageSize = 0;` on the **Unity client's** `UnityEngine.Networking.ConnectionConfig` before constructing `HostTopology`. This disabled combining and recovered all replies in the loopback stress test. The server cannot change this client setting.
+
 Reliable message IDs repeat after 65,536 messages. The server uses packet order to reject ACKs that predate a send and to distinguish delayed payloads from reused IDs. As with sequenced traffic, the 16-bit packet counter cannot reliably distinguish datagrams delayed by 32,768 packets or more.
 
 ## Outgoing packet size
@@ -50,6 +52,8 @@ Reliable message IDs repeat after 65,536 messages. The server uses packet order 
 Set `ConnectionConfig.PacketSize` to match Unity before starting the server. The default is 1,500 bytes including transport and channel headers. This leaves 1,483 bytes for a raw `Reliable` payload or 1,482 for `ReliableSequenced`. HLAPI messages use another four bytes for the size and type.
 
 Use `ReliableFragmented` for larger messages. Match `FragmentSize` on both peers and allow 20 bytes of headers per fragment. UNetLib limits outgoing messages to 128 fragments because larger groups crashed the Unity 5.5 player in testing. With the default 500-byte fragments, the maximum payload is 64,000 bytes. An oversized send throws `SocketException` with `SocketError.MessageSize` before it takes a reliable ID or enters the queue.
+
+On the Unity client, a 64,000-byte send can fill the default 128-entry queue. If `NetworkTransport.Send` returns `false` with `NetworkError.NoResources`, retain that payload and retry it on a later frame. Reuse its buffer only after Unity accepts it or you abandon the send. Once Unity accepts a message, the transport handles retransmission. See [the Unity player's TryEcho and Update methods](UnityIntegration/Client/Probe.cs) for a single-buffer example.
 
 ## Buffer limits
 
