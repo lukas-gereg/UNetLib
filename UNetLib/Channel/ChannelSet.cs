@@ -115,8 +115,33 @@ internal sealed class ChannelSet
         var length = frame.Length - channel.HeaderSize;
         var config = _client.Config;
 
-        return _incoming.TryReserve(length,
-            config.MaxBufferedReceiveMessages, config.MaxBufferedReceiveBytes);
+        bool Reserve()
+        {
+            return _incoming.TryReserve(length,
+                config.MaxBufferedReceiveMessages, config.MaxBufferedReceiveBytes);
+        }
+
+        if (Reserve())
+        {
+            return true;
+        }
+
+        if (ordinal != _client.PacketAcks.LastFilledOrdinal)
+        {
+            return false;
+        }
+
+        // A gap fill can invalidate fragments on any channel sharing this budget.
+        // Reclaim only under pressure. Delivery still happens outside SendLock.
+        foreach (var candidate in _channels)
+        {
+            if (candidate is ReliableFragmentedChannel fragmented)
+            {
+                fragmented.ReclaimForGap(frame);
+            }
+        }
+
+        return Reserve();
     }
 
     public void ReleaseBuffered(int length)

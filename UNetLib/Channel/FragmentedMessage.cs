@@ -1,63 +1,167 @@
 namespace UNetLib.Channel;
 
-internal class FragmentedMessage
+// Multiple generations of a byte-sized group can be incomplete at the same time.
+// Reliable ordinals order fragments even when other channels consume IDs between them.
+internal sealed class FragmentedMessage(UNetClient client)
 {
-    private readonly Dictionary<byte, byte[]> _fragments = new();
+    private readonly record struct Fragment(byte Index, byte Count, byte[] Data);
 
-    private readonly byte _totalFragments;
+    private readonly SortedList<long, Fragment> _parts = new();
 
-    private int _receivedFragments;
-
-    private bool IsComplete => _receivedFragments == _totalFragments;
-
-    public FragmentedMessage(byte totalFragments)
+    public bool IsEmpty
     {
-        _totalFragments = totalFragments;
+        get { return _parts.Count == 0; }
     }
 
-    /// <summary>
-    /// Adds a fragment to the message.
-    /// </summary>
-    /// <param name="index">The index of the fragment.</param>
-    /// <param name="data">The data of the fragment.</param>
-    /// <returns>True if the message is complete after adding this fragment.</returns>
-    public bool AddFragment(byte index, byte[] data)
+    // Both newly arrived and retained fragments need enough later pieces or
+    // missing reliable IDs before the next message starts on this channel.
+    public static bool CanFinishBefore(
+        PacketAcks acks,
+        FragmentedMessage? pending,
+        long ordinal,
+        long until,
+        byte index,
+        byte count)
     {
-        if (!_fragments.TryAdd(index, data))
+        var needed = count - index - 1;
+
+        if (needed == 0)
         {
-            // We already have this fragment
-            return IsComplete;
+            return true;
         }
 
-        _receivedFragments++;
-        return IsComplete;
+        if (pending != null)
+        {
+            var parts = pending._parts;
+
+            for (var i = parts.Count - 1; i >= 0 && parts.Keys[i] > ordinal; i--)
+            {
+                var part = parts.Values[i];
+
+                if (parts.Keys[i] >= until ||
+                    part.Count != count ||
+                    part.Index <= index)
+                {
+                    continue;
+                }
+
+                if (--needed == 0)
+                {
+                    return true;
+                }
+            }
+        }
+
+        return acks.HasMissingBetween(ordinal, until, needed);
     }
 
-    /// <summary>
-    /// Reassembles the complete message from its fragments.
-    /// </summary>
-    /// <returns>The reassembled message.</returns>
-    /// <exception cref="InvalidOperationException">Thrown if the message is not complete.</exception>
-    public byte[] Reassemble()
+    public void DiscardRange(long from, long until, bool checkSuffix)
     {
-        if (!IsComplete)
+        if (IsEmpty || _parts.Keys[0] >= until)
         {
-            throw new InvalidOperationException("Cannot reassemble incomplete message.");
+            return;
         }
 
-        // Calculate total size and create a buffer
-        var totalSize = _fragments.Sum(kvp => kvp.Value.Length);
-        var buffer = new byte[totalSize];
+        for (var i = _parts.Count - 1; i >= 0 && _parts.Keys[i] >= from; i--)
+        {
+            var ordinal = _parts.Keys[i];
+
+            if (ordinal >= until)
+            {
+                continue;
+            }
+
+            var part = _parts.Values[i];
+
+            if (!checkSuffix ||
+                !CanFinishBefore(client.PacketAcks, this, ordinal, until, part.Index, part.Count))
+            {
+                Remove(i);
+            }
+        }
+    }
+
+    private void Remove(int index)
+    {
+        client.ReleaseBuffered(_parts.Values[index].Data.Length);
+        _parts.RemoveAt(index);
+    }
+
+    public void Add(long ordinal, byte index, byte count, byte[] data)
+    {
+        _parts.Add(ordinal, new Fragment(index, count, data));
+    }
+
+    public byte[]? TryAssemble(PacketAcks acks, out bool ambiguous)
+    {
+        ambiguous = false;
+
+        for (var start = 0; start < _parts.Count; start++)
+        {
+            var first = _parts.Values[start];
+
+            if (first.Index != 0 || first.Count > _parts.Count - start)
+            {
+                continue;
+            }
+
+            if (TryMeasure(start, first, acks, out var size, out var hasGap))
+            {
+                return TakePayload(start, first.Count, size);
+            }
+
+            // Another generation may still assemble, but remember to revisit this one.
+            ambiguous |= hasGap;
+        }
+
+        return null;
+    }
+
+    private bool TryMeasure(int start, Fragment first, PacketAcks acks, out int size, out bool hasGap)
+    {
+        size = first.Data.Length;
+        hasGap = false;
+
+        for (var index = 1; index < first.Count; index++)
+        {
+            var position = start + index;
+            var part = _parts.Values[position];
+
+            if (part.Index != index || part.Count != first.Count)
+            {
+                return false;
+            }
+
+            // Even a small gap can hide the start of a newer generation.
+            if (acks.HasMissingBetween(_parts.Keys[position - 1], _parts.Keys[position]))
+            {
+                hasGap = true;
+                return false;
+            }
+
+            size += part.Data.Length;
+        }
+
+        return true;
+    }
+
+    private byte[] TakePayload(int start, int count, int size)
+    {
+        var payload = new byte[size];
         var offset = 0;
 
-        // Copy fragments in the correct order
-        for (byte i = 0; i < _totalFragments; i++)
+        for (var i = 0; i < count; i++)
         {
-            var fragmentData = _fragments[i];
-            Buffer.BlockCopy(fragmentData, 0, buffer, offset, fragmentData.Length);
-            offset += fragmentData.Length;
+            var bytes = _parts.Values[start + i].Data;
+            bytes.CopyTo(payload, offset);
+            offset += bytes.Length;
         }
 
-        return buffer;
+        for (var i = count - 1; i >= 0; i--)
+        {
+            Remove(start + i);
+        }
+
+        return payload;
     }
 }
