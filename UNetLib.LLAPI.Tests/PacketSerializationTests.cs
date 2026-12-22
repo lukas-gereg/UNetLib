@@ -13,10 +13,8 @@ public class PacketSerializationTests
             RequestType = SystemPacket.SystemRequestType.ConnectRequest,
             PacketId = 1,
             SessionId = 100,
-
             LocalConnectionId = 200,
             RemoteConnectionId = 300,
-
             LibVersion = 123456,
             Crc = 654321
         };
@@ -41,7 +39,6 @@ public class PacketSerializationTests
             RequestType = SystemPacket.SystemRequestType.Disconnect,
             PacketId = 1,
             SessionId = 100,
-
             LibVersion = 123456,
             Reason = DisconnectPacket.DisconnectReason.Timeout
         };
@@ -64,14 +61,11 @@ public class PacketSerializationTests
             RequestType = SystemPacket.SystemRequestType.Ping,
             PacketId = 1,
             SessionId = 100,
-
             SentPingTime = 1111,
             AckPingTime = 2222,
             LocalTimeCorrection = 3333,
-
             IntDropRate = 10,
             ExtDropRate = 20,
-
             RemoteSessionId = 300
         };
 
