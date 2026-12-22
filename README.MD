@@ -33,7 +33,9 @@ Configure the same channels on both peers. Channel IDs occupy one byte. Unity om
 
 ## Reliable delivery
 
-Continue calling `UNetServer.Update()` to process acknowledgements (ACKs) and retries. The first ACK reporting a missing ID can trigger an immediate retry if the timer has yet to resend it. Further retries use `ConnectionConfig.ResendTimeout`, which defaults to 500 ms.
+Continue calling `UNetServer.Update()` to process acknowledgements (ACKs) and retries. The first ACK reporting a missing ID can trigger an immediate retry if the timer has yet to resend it and no positive ACK is queued for it. Further retries use `ConnectionConfig.ResendTimeout`, which defaults to 500 ms.
+
+During long receive bursts, the server checks retry timers between datagrams. Before retrying, it looks ahead for queued ACKs without changing delivery order. It stops reading ahead at 512 datagrams or once it has buffered 1 MiB. An ACK beyond that point can still result in an extra retry. With a zero `ResendTimeout`, each unacknowledged message gets at most one retry attempt per `Update()`, even if the socket rejects it.
 
 Reliable channels share a 32-ID transmission window per connection. Later messages wait in order until the oldest outstanding ID is acknowledged. Unreliable messages bypass this window.
 

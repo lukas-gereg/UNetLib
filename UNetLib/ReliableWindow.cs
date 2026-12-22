@@ -19,6 +19,9 @@ internal sealed class ReliableWindow(UNetClient client)
         public long LastSent;
         public long LastAttemptUpdate;
 
+        public long QueuedAck;
+        public long SizeRetryAfter;
+
         public bool FastRetryUsed;
         public bool SizeRejected;
     }
@@ -56,8 +59,10 @@ internal sealed class ReliableWindow(UNetClient client)
         NextId++;
     }
 
-    public void Report(ushort anchor, uint mask, long packet)
+    public void Report(ushort anchor, uint mask, long packet, long queuedAt = 0)
     {
+        long? unseenUntil = null;
+
         for (int i = 0; i < Count; i++)
         {
             var id = (ushort)(_oldest + i);
@@ -78,12 +83,28 @@ internal sealed class ReliableWindow(UNetClient client)
 
             if ((mask & (1u << bit)) != 0)
             {
-                entry = default;
+                // A queued report is a hint until normal FIFO dispatch.
+                if (queuedAt != 0)
+                {
+                    entry.QueuedAck = queuedAt;
+                }
+                else
+                {
+                    entry = default;
+                }
             }
-            else if (!entry.FastRetryUsed && !entry.SizeRejected)
+            else if (queuedAt == 0 &&
+                     !entry.FastRetryUsed &&
+                     !entry.SizeRejected)
             {
-                Retry(ref entry, client.Server.UpdateId, fast: true);
+                Retry(ref entry, client.Server.UpdateId, ref unseenUntil, fast: true);
             }
+        }
+
+        // Lookahead can run during the loop above. It must not move its cursor.
+        if (queuedAt != 0)
+        {
+            return;
         }
 
         while (_oldest != NextId && _slots[_oldest % Width].Frame == null)
@@ -94,7 +115,7 @@ internal sealed class ReliableWindow(UNetClient client)
 
     // As with the waiting queue, a repeated size rejection is terminal.
     // Report it to the caller so the disconnect callback runs outside SendLock.
-    public bool RetryDue(long updateId)
+    public bool RetryDue(long updateId, bool receiving)
     {
         var now = Environment.TickCount64;
         var timeout = client.Config.ResendTimeout;
@@ -102,6 +123,12 @@ internal sealed class ReliableWindow(UNetClient client)
         if (Count == 0 || now - _oldestSend < timeout)
         {
             return true;
+        }
+
+        long? unseenUntil = null;
+        if (!receiving)
+        {
+            unseenUntil = 0;
         }
 
         _oldestSend = long.MaxValue;
@@ -116,7 +143,7 @@ internal sealed class ReliableWindow(UNetClient client)
             }
 
             if (now - entry.LastSent >= timeout &&
-                !Retry(ref entry, updateId))
+                !Retry(ref entry, updateId, ref unseenUntil))
             {
                 return false;
             }
@@ -127,7 +154,7 @@ internal sealed class ReliableWindow(UNetClient client)
         return true;
     }
 
-    private bool Retry(ref Entry entry, long updateId, bool fast = false)
+    private bool Retry(ref Entry entry, long updateId, ref long? unseenUntil, bool fast = false)
     {
         // A failed send also consumes this message's zero-timeout attempt.
         if (client.Config.ResendTimeout == 0 &&
@@ -137,6 +164,12 @@ internal sealed class ReliableWindow(UNetClient client)
             return true;
         }
 
+        if (ShouldWaitForAck(ref entry, ref unseenUntil))
+        {
+            return true;
+        }
+
+        entry.SizeRetryAfter = 0;
         entry.LastAttemptUpdate = updateId;
 
         var frame = entry.Frame!;
@@ -173,5 +206,40 @@ internal sealed class ReliableWindow(UNetClient client)
 
         entry.LastSent = Environment.TickCount64;
         return true;
+    }
+
+    private bool ShouldWaitForAck(ref Entry entry, ref long? unseenUntil)
+    {
+        // A later datagram in this burst may confirm several gaps. A disconnect
+        // callback on another peer can also make an empty socket check stale.
+        // Check again before a size rejection could close this connection.
+        if (entry.QueuedAck > client.Server.DequeuedBytes)
+        {
+            return true;
+        }
+
+        if (unseenUntil == null || (entry.SizeRejected && unseenUntil == 0))
+        {
+            unseenUntil = client.Server.BufferPendingDatagrams();
+
+            if (entry.QueuedAck > client.Server.DequeuedBytes)
+            {
+                return true;
+            }
+        }
+
+        if (entry.SizeRejected && unseenUntil > 0)
+        {
+            // A second size error would close the connection. First give an ACK
+            // beyond read-ahead a chance, without extending the wait on each scan.
+            if (entry.SizeRetryAfter == 0)
+            {
+                entry.SizeRetryAfter = unseenUntil.Value;
+            }
+
+            return client.Server.DequeuedBytes < entry.SizeRetryAfter;
+        }
+
+        return false;
     }
 }

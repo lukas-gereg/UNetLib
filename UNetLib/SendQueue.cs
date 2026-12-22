@@ -37,6 +37,11 @@ internal sealed class SendQueue(UNetClient client)
         get { return _window?.Full != true; }
     }
 
+    public bool HasWindow
+    {
+        get { return _window != null; }
+    }
+
     public void Send(BaseChannel channel, ReadOnlySpan<byte> data, ushort fragmentSize)
     {
         if (_sending)
@@ -139,6 +144,11 @@ internal sealed class SendQueue(UNetClient client)
         return true;
     }
 
+    public void PreviewAcks(ushort anchor, uint mask, long packet, long queuedAt)
+    {
+        _window?.Report(anchor, mask, packet, queuedAt);
+    }
+
     public void ProcessAcks(ushort anchor, uint mask, long packet)
     {
         if (_window == null && _waitingFrames is not { Count: > 0 })
@@ -152,10 +162,10 @@ internal sealed class SendQueue(UNetClient client)
     }
 
     // False means repeated size errors. The caller disconnects outside the lock.
-    public bool TryUpdate(long updateId)
+    public bool TryUpdate(long updateId, bool receiving)
     {
         using var batch = BeginBatch();
-        return FlushWaitingFrames(updateId) && _window?.RetryDue(updateId) != false;
+        return FlushWaitingFrames(updateId) && _window?.RetryDue(updateId, receiving) != false;
     }
 
     // ACKs can open the window, but only a later Update retries a socket

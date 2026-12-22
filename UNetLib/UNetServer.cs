@@ -265,9 +265,34 @@ public class UNetServer
             }
 
             peer.LastQueuedPosition = _inbox.LastPosition;
+            PreviewAcks(packet.Buffer, peer);
         }
 
         return _inbox.LastPosition + _receiveBufferSize;
+    }
+
+    private static void PreviewAcks(byte[] buffer, UNetClient peer)
+    {
+        if (buffer.Length < UNetClient.ReliableHeaderSize)
+        {
+            return;
+        }
+
+        var connectionId = BinaryPrimitives.ReadUInt16BigEndian(buffer);
+
+        if (connectionId == 0)
+        {
+            return;
+        }
+
+        try
+        {
+            HandleDataPacket(buffer, connectionId, peer, peer.LastQueuedPosition);
+        }
+        catch (InvalidDataException)
+        {
+            // Report malformed data once, at normal dispatch.
+        }
     }
 
     internal void HandleIncomingPacket(byte[] buffer, IPEndPoint remoteEndPoint)
@@ -347,13 +372,14 @@ public class UNetServer
     private static void HandleDataPacket(
         byte[] buffer,
         ushort connectionId,
-        UNetClient? client)
+        UNetClient? client,
+        long queuedAt = 0)
     {
         if (client != null &&
             client.ConnectionId == connectionId &&
             client.CanReceiveData)
         {
-            client.ReceiveDatagram(buffer);
+            client.ReceiveDatagram(buffer, queuedAt);
         }
     }
 
