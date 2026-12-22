@@ -16,9 +16,7 @@ public class ProxyCommand : AsyncCommand<ProxySettings>
         get { return _sessions.Count; }
     }
 
-    public override async Task<int> ExecuteAsync(
-        CommandContext context,
-        ProxySettings settings,
+    public override async Task<int> ExecuteAsync(CommandContext context, ProxySettings settings,
         CancellationToken cancellationToken)
     {
         AnsiConsole.WriteLine("UNetProxy");
@@ -42,7 +40,6 @@ public class ProxyCommand : AsyncCommand<ProxySettings>
         }
 
         AnsiConsole.WriteLine("Channels:");
-
         foreach (var channel in settings.Channels)
         {
             AnsiConsole.WriteLine($" - {channel}");
