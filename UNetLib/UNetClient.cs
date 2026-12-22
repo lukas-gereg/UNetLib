@@ -143,7 +143,7 @@ public class UNetClient
 
         lock (Server.SendLock)
         {
-            queueHealthy = _sendQueue.TryUpdate(updateId);
+            queueHealthy = _sendQueue.TryUpdate(updateId, receiving);
         }
 
         // A disconnect invokes application callbacks outside the send lock.
@@ -292,8 +292,13 @@ public class UNetClient
         }
     }
 
-    internal void ReceiveDatagram(ReadOnlySpan<byte> buffer)
+    internal void ReceiveDatagram(ReadOnlySpan<byte> buffer, long queuedAt)
     {
+        if (queuedAt != 0 && !_sendQueue.HasWindow)
+        {
+            return;
+        }
+
         if (buffer.Length < HeaderSize ||
             BinaryPrimitives.ReadUInt16BigEndian(buffer[4..]) != RemoteSessionId)
         {
@@ -313,6 +318,12 @@ public class UNetClient
         {
             var anchor = BinaryPrimitives.ReadUInt16BigEndian(buffer[6..]);
             var mask = BinaryPrimitives.ReadUInt32BigEndian(buffer[8..]);
+
+            if (queuedAt != 0)
+            {
+                _sendQueue.PreviewAcks(anchor, mask, PacketOrdinal(id), queuedAt);
+                return;
+            }
 
             ProcessAcks(anchor, mask, id);
         }
