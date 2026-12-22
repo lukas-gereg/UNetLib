@@ -232,7 +232,7 @@ public class UNetClient
         try
         {
             var frame = buffer.AsSpan(0, payload.Length + 4);
-            BinaryPrimitives.WriteUInt16LittleEndian(frame, (ushort)payload.Length);
+            BinaryPrimitives.WriteUInt16LittleEndian(frame, (ushort) payload.Length);
             BinaryPrimitives.WriteInt16LittleEndian(frame[2..], type);
 
             payload.CopyTo(frame[4..]);
