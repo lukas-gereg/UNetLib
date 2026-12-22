@@ -10,20 +10,42 @@ public class ConnectionRequest
 {
     private readonly UNetServer _server;
 
-    private readonly ConnectPacket _connectPacket;
+    internal ConnectPacket Packet { get; }
 
-    private bool _isHandled;
+    private HashSet<(ushort Session, ushort Connection)>? _superseded;
 
     /// <summary>
     /// The remote endpoint of the client requesting the connection.
     /// </summary>
     public IPEndPoint RemoteEndPoint { get; }
 
-    internal ConnectionRequest(UNetServer server, ConnectPacket connectPacket, IPEndPoint remoteEndPoint)
+    internal ConnectionRequest(
+        UNetServer server,
+        ConnectPacket connectPacket,
+        IPEndPoint remoteEndPoint)
     {
         _server = server;
-        _connectPacket = connectPacket;
+        Packet = connectPacket;
         RemoteEndPoint = remoteEndPoint;
+    }
+
+    // Session IDs are random. While a decision is pending, a retry of any
+    // previously seen session cannot supersede the current one.
+    internal ConnectionRequest? Supersede(ConnectPacket incoming)
+    {
+        var current = (Packet.SessionId, Packet.LocalConnectionId);
+        var next = (incoming.SessionId, incoming.LocalConnectionId);
+
+        if (next == current || _superseded?.Contains(next) == true)
+        {
+            return null;
+        }
+
+        var history = _superseded ?? new();
+        history.Add(current);
+        _superseded = null;
+
+        return new ConnectionRequest(_server, incoming, RemoteEndPoint) { _superseded = history };
     }
 
     /// <summary>
@@ -31,13 +53,7 @@ public class ConnectionRequest
     /// </summary>
     public void Accept()
     {
-        if (_isHandled)
-        {
-            return;
-        }
-
-        _isHandled = true;
-        _server.AcceptConnection(RemoteEndPoint, _connectPacket);
+        _server.AcceptConnection(this);
     }
 
     /// <summary>
@@ -46,12 +62,6 @@ public class ConnectionRequest
     /// <param name="reason">The reason for rejecting the connection.</param>
     public void Reject(DisconnectPacket.DisconnectReason reason = DisconnectPacket.DisconnectReason.Ok)
     {
-        if (_isHandled)
-        {
-            return;
-        }
-
-        _isHandled = true;
-        _server.DenyConnection(RemoteEndPoint, _connectPacket, reason);
+        _server.DenyConnection(this, reason);
     }
 }
