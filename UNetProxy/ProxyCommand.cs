@@ -11,74 +11,156 @@ public class ProxyCommand : AsyncCommand<ProxySettings>
 {
     private readonly ConcurrentDictionary<IPEndPoint, UdpSession> _sessions = new();
 
-    public override async Task<int> ExecuteAsync(CommandContext context, ProxySettings settings,
+    internal int SessionCount
+    {
+        get { return _sessions.Count; }
+    }
+
+    public override async Task<int> ExecuteAsync(
+        CommandContext context,
+        ProxySettings settings,
         CancellationToken cancellationToken)
     {
         AnsiConsole.WriteLine("UNetProxy");
         AnsiConsole.WriteLine();
 
-        var targetIps = await Dns.GetHostAddressesAsync(settings.TargetHost, AddressFamily.InterNetwork);
+        if (settings.IdleTimeoutSeconds <= 0)
+        {
+            AnsiConsole.MarkupLine("[red]The idle timeout must be a positive number of seconds.[/]");
+            return 1;
+        }
+
+        var targetIps = await Dns.GetHostAddressesAsync(
+            settings.TargetHost,
+            AddressFamily.InterNetwork,
+            cancellationToken);
+
         if (targetIps.Length == 0)
         {
-            AnsiConsole.MarkupLine($"[red]Could not resolve host {settings.TargetHost}[/]");
+            AnsiConsole.MarkupLine($"[red]Could not resolve host {Markup.Escape(settings.TargetHost)}[/]");
             return 1;
         }
 
         AnsiConsole.WriteLine("Channels:");
+
         foreach (var channel in settings.Channels)
         {
             AnsiConsole.WriteLine($" - {channel}");
         }
 
-        var connectionConfig = new ConnectionConfig
+        var target = new IPEndPoint(targetIps[0], settings.TargetPort);
+
+        using var listener = new UdpClient(settings.ListenPort);
+        AnsiConsole.WriteLine($"Listening on port {settings.ListenPort}, forwarding to {target}.");
+
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+
+        void OnCancel(object? sender, ConsoleCancelEventArgs e)
+        {
+            e.Cancel = true;
+            stop.Cancel();
+        }
+
+        Console.CancelKeyPress += OnCancel;
+
+        try
+        {
+            await RunAsync(listener, target, settings, stop);
+        }
+        finally
+        {
+            Console.CancelKeyPress -= OnCancel;
+        }
+
+        return 0;
+    }
+
+    internal async Task RunAsync(
+        UdpClient listener,
+        IPEndPoint target,
+        ProxySettings settings,
+        CancellationTokenSource stop)
+    {
+        var config = new ConnectionConfig
         {
             IsAcksLong = settings.LongAcks,
             Channels = settings.Channels.ToList()
         };
 
-        var targetEndPoint = new IPEndPoint(targetIps[0], settings.TargetPort);
+        var idleMs = settings.IdleTimeoutSeconds * 1000L;
+        var sweepInterval = (int)Math.Min(10_000, idleMs / 2);
 
-        using var listener = new UdpClient(settings.ListenPort);
-        using var sender = new UdpClient();
-
-        AnsiConsole.WriteLine($"Listening on port {settings.ListenPort}, forwarding to {targetEndPoint}.");
-
-        var cts = new CancellationTokenSource();
-        var ct = cts.Token;
-        Console.CancelKeyPress += (_, e) =>
+        try
         {
-            e.Cancel = true;
-            cts.Cancel();
-        };
+            while (!stop.IsCancellationRequested)
+            {
+                // Wake even on a silent network. This loop owns both session
+                // creation and removal, so cleanup cannot race a client send.
+                using var sweep = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
+                sweep.CancelAfter(sweepInterval);
 
-        while (!ct.IsCancellationRequested)
+                await ForwardUntilSweepAsync(listener, target, settings, config, stop, sweep.Token);
+                await RemoveIdleSessionsAsync(Environment.TickCount64 - idleMs);
+            }
+        }
+        finally
+        {
+            foreach (var session in _sessions.Values)
+            {
+                await session.DisposeAsync();
+            }
+
+            _sessions.Clear();
+        }
+    }
+
+    private async Task ForwardUntilSweepAsync(
+        UdpClient listener,
+        IPEndPoint target,
+        ProxySettings settings,
+        ConnectionConfig config,
+        CancellationTokenSource stop,
+        CancellationToken sweep)
+    {
+        while (!sweep.IsCancellationRequested)
         {
             try
             {
-                var result = await listener.ReceiveAsync(ct);
-                var sourceEndPoint = result.RemoteEndPoint;
-                var buffer = result.Buffer;
+                var packet = await listener.ReceiveAsync(sweep);
+                var source = packet.RemoteEndPoint;
 
-                if (!_sessions.TryGetValue(sourceEndPoint, out var session))
+                if (!_sessions.TryGetValue(source, out var session))
                 {
-                    // TODO: Cleanup old sessions
-                    session = new UdpSession(sourceEndPoint, targetEndPoint, listener, connectionConfig, cts, settings);
-                    _sessions[sourceEndPoint] = session;
-                    AnsiConsole.MarkupLine($"[blue]Created new session for {sourceEndPoint}[/]");
+                    session = new UdpSession(source, target, listener, config, stop, settings);
+                    _sessions[source] = session;
+                    AnsiConsole.MarkupLine($"[blue]Created new session for {source}[/]");
                 }
 
-                await session.OnPacketReceived(buffer, true);
+                await session.OnPacketReceived(packet.Buffer, fromClient: true);
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (
+                sweep.IsCancellationRequested || stop.IsCancellationRequested)
             {
-                AnsiConsole.MarkupLine("[yellow]Shutting down...[/]");
+                break;
             }
-            catch (Exception e)
+            catch (SocketException e)
             {
                 AnsiConsole.WriteException(e);
             }
         }
+    }
 
-        return 0;
+    private async Task RemoveIdleSessionsAsync(long cutoff)
+    {
+        foreach (var (source, session) in _sessions)
+        {
+            if (session.LastActivity > cutoff)
+            {
+                continue;
+            }
+
+            _sessions.TryRemove(source, out _);
+            await session.DisposeAsync();
+        }
     }
 }

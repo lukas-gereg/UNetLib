@@ -14,7 +14,7 @@ public class ObjectSpawnSceneMessage : IMessageBase
         NetId = reader.ReadNetworkId();
         SceneId = reader.ReadSceneId();
         Position = reader.ReadVector3();
-        Payload = reader.ReadBytesAndSize()!;
+        Payload = reader.ReadBytesAndSize() ?? [];
     }
 
     public void Serialize(NetworkWriter writer)

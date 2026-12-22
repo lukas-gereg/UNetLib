@@ -10,14 +10,7 @@ public class AddPlayerMessage : IMessageBase
     {
         PlayerControllerId = (short) reader.ReadUInt16();
         MsgData = reader.ReadBytesAndSize();
-        if (MsgData == null)
-        {
-            MsgSize = 0;
-        }
-        else
-        {
-            MsgSize = MsgData.Length;
-        }
+        MsgSize = MsgData?.Length ?? 0;
     }
 
     public void Serialize(NetworkWriter writer)

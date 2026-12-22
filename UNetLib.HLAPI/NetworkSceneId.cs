@@ -10,7 +10,7 @@ public struct NetworkSceneId
     {
         Value = value;
     }
-    
+
     public bool IsEmpty()
     {
         return Value == 0;
@@ -23,7 +23,7 @@ public struct NetworkSceneId
 
     public override int GetHashCode()
     {
-        return (int) Value;
+        return (int)Value;
     }
 
     public static bool operator ==(NetworkSceneId c1, NetworkSceneId c2)

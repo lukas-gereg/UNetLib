@@ -9,13 +9,31 @@ public class LLNetworkReader
 
     public long Position
     {
-        get => _stream.Position;
-        set => _stream.Position = value;
+        get
+        {
+            return _stream.Position;
+        }
+        set
+        {
+            _stream.Position = value;
+        }
     }
 
-    public long Length => _stream.Length;
+    public long Length
+    {
+        get
+        {
+            return _stream.Length;
+        }
+    }
 
-    public bool IsAtEnd => _stream.Position >= _stream.Length;
+    public bool IsAtEnd
+    {
+        get
+        {
+            return _stream.Position >= _stream.Length;
+        }
+    }
 
     public LLNetworkReader(byte[] buffer)
     {
