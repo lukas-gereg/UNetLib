@@ -25,6 +25,30 @@ The server assigns connection IDs in sequence across disconnects and restarts of
 
 The server logs exceptions from `OnClientDisconnected` and continues processing the other clients.
 
+## Unreliable delivery
+
+Configure the same channels on both peers. Channel IDs occupy one byte. Unity omits the six ACK bytes when all channels are unreliable. Mixed connections include ACKs even on unreliable messages. Reliable channels require the standard 32-bit mask. Long ACK masks are unsupported.
+
+`UnreliableSequenced` uses Unity's 16-bit packet ID to discard older datagrams on that channel. It tracks rollover across all traffic on the connection. Ordering assumes fewer than 32,768 packets between observations or out of order. Messages packed in the same datagram use the channel's 8-bit sequence. Lost unreliable messages are never retried, but the next fresh update can be delivered immediately.
+
+## Reliable delivery
+
+Continue calling `UNetServer.Update()` to process acknowledgements (ACKs) and retries. The first ACK reporting a missing ID can trigger an immediate retry if the timer has yet to resend it. Further retries use `ConnectionConfig.ResendTimeout`, which defaults to 500 ms.
+
+Reliable channels share a 32-ID transmission window per connection. Later messages wait in order until the oldest outstanding ID is acknowledged. Unreliable messages bypass this window.
+
+For each incoming datagram, the server groups reliable IDs that fit one 32-bit ACK mask. It sends three copies of that mask for loss protection. A gap stays unacknowledged, and a retry outside the current mask gets a separate ACK. A datagram containing 32 consecutive reliable IDs therefore needs only three ACK packets.
+
+Unity can combine small `Reliable` payloads. The server validates every length before applying the datagram's ACKs, then delivers each payload once. A retry of the same reliable ID gets another ACK without repeating callbacks.
+
+Reliable message IDs repeat after 65,536 messages. The server uses packet order to reject ACKs that predate a send and to distinguish delayed payloads from reused IDs. As with sequenced traffic, the 16-bit packet counter cannot reliably distinguish datagrams delayed by 32,768 packets or more.
+
+## Outgoing packet size
+
+Set `ConnectionConfig.PacketSize` to match Unity before starting the server. The default is 1,500 bytes including transport and channel headers. This leaves 1,483 bytes for a raw `Reliable` payload or 1,482 for `ReliableSequenced`. HLAPI messages use another four bytes for the size and type.
+
+Use `ReliableFragmented` for larger messages. Match `FragmentSize` on both peers and allow 20 bytes of headers per fragment. UNetLib limits outgoing messages to 128 fragments because larger groups crashed the Unity 5.5 player in testing. With the default 500-byte fragments, the maximum payload is 64,000 bytes. An oversized send throws `SocketException` with `SocketError.MessageSize` before it takes a reliable ID or enters the queue.
+
 ## UNetProxy
 
 The proxy keeps a forwarding socket for each client endpoint. A temporary UDP port refusal during a server restart leaves the socket listening for replies. Traffic in either direction resets the proxy's idle timer. By default, the proxy closes idle sockets after 60 seconds at the next cleanup check. Checks run at half the timeout interval or every 10 seconds, whichever is shorter. Use `--idle-timeout <SECONDS>` to set a positive whole number of seconds. This setting is independent of the server's `DisconnectTimeout`.
