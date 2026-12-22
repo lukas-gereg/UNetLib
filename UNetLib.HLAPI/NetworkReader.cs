@@ -11,20 +11,11 @@ public class NetworkReader
 
     public long Position
     {
-        get
-        {
-            return _stream.Position;
-        }
-        set
-        {
-            _stream.Position = value;
-        }
+        get => _stream.Position;
+        set => _stream.Position = value;
     }
 
-    public long Length
-    {
-        get { return _stream.Length; }
-    }
+    public long Length => _stream.Length;
 
     private const int MaxStringLength = 1024 * 32;
 
