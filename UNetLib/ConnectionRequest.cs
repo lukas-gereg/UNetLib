@@ -19,10 +19,7 @@ public class ConnectionRequest
     /// </summary>
     public IPEndPoint RemoteEndPoint { get; }
 
-    internal ConnectionRequest(
-        UNetServer server,
-        ConnectPacket connectPacket,
-        IPEndPoint remoteEndPoint)
+    internal ConnectionRequest(UNetServer server, ConnectPacket connectPacket, IPEndPoint remoteEndPoint)
     {
         _server = server;
         Packet = connectPacket;
