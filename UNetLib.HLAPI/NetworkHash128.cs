@@ -72,12 +72,11 @@ public struct NetworkHash128
     public static NetworkHash128 Parse(string text)
     {
         NetworkHash128 hash;
-        var length = text.Length;
 
+        var length = text.Length;
         if (length < 32)
         {
             var tmp = "";
-
             for (var i = 0; i < 32 - length; i++)
             {
                 tmp += "0";
@@ -86,22 +85,22 @@ public struct NetworkHash128
             text = tmp + text;
         }
 
-        hash.I0 = (byte)(HexToNumber(text[0]) * 16 + HexToNumber(text[1]));
-        hash.I1 = (byte)(HexToNumber(text[2]) * 16 + HexToNumber(text[3]));
-        hash.I2 = (byte)(HexToNumber(text[4]) * 16 + HexToNumber(text[5]));
-        hash.I3 = (byte)(HexToNumber(text[6]) * 16 + HexToNumber(text[7]));
-        hash.I4 = (byte)(HexToNumber(text[8]) * 16 + HexToNumber(text[9]));
-        hash.I5 = (byte)(HexToNumber(text[10]) * 16 + HexToNumber(text[11]));
-        hash.I6 = (byte)(HexToNumber(text[12]) * 16 + HexToNumber(text[13]));
-        hash.I7 = (byte)(HexToNumber(text[14]) * 16 + HexToNumber(text[15]));
-        hash.I8 = (byte)(HexToNumber(text[16]) * 16 + HexToNumber(text[17]));
-        hash.I9 = (byte)(HexToNumber(text[18]) * 16 + HexToNumber(text[19]));
-        hash.I10 = (byte)(HexToNumber(text[20]) * 16 + HexToNumber(text[21]));
-        hash.I11 = (byte)(HexToNumber(text[22]) * 16 + HexToNumber(text[23]));
-        hash.I12 = (byte)(HexToNumber(text[24]) * 16 + HexToNumber(text[25]));
-        hash.I13 = (byte)(HexToNumber(text[26]) * 16 + HexToNumber(text[27]));
-        hash.I14 = (byte)(HexToNumber(text[28]) * 16 + HexToNumber(text[29]));
-        hash.I15 = (byte)(HexToNumber(text[30]) * 16 + HexToNumber(text[31]));
+        hash.I0 = (byte) (HexToNumber(text[0]) * 16 + HexToNumber(text[1]));
+        hash.I1 = (byte) (HexToNumber(text[2]) * 16 + HexToNumber(text[3]));
+        hash.I2 = (byte) (HexToNumber(text[4]) * 16 + HexToNumber(text[5]));
+        hash.I3 = (byte) (HexToNumber(text[6]) * 16 + HexToNumber(text[7]));
+        hash.I4 = (byte) (HexToNumber(text[8]) * 16 + HexToNumber(text[9]));
+        hash.I5 = (byte) (HexToNumber(text[10]) * 16 + HexToNumber(text[11]));
+        hash.I6 = (byte) (HexToNumber(text[12]) * 16 + HexToNumber(text[13]));
+        hash.I7 = (byte) (HexToNumber(text[14]) * 16 + HexToNumber(text[15]));
+        hash.I8 = (byte) (HexToNumber(text[16]) * 16 + HexToNumber(text[17]));
+        hash.I9 = (byte) (HexToNumber(text[18]) * 16 + HexToNumber(text[19]));
+        hash.I10 = (byte) (HexToNumber(text[20]) * 16 + HexToNumber(text[21]));
+        hash.I11 = (byte) (HexToNumber(text[22]) * 16 + HexToNumber(text[23]));
+        hash.I12 = (byte) (HexToNumber(text[24]) * 16 + HexToNumber(text[25]));
+        hash.I13 = (byte) (HexToNumber(text[26]) * 16 + HexToNumber(text[27]));
+        hash.I14 = (byte) (HexToNumber(text[28]) * 16 + HexToNumber(text[29]));
+        hash.I15 = (byte) (HexToNumber(text[30]) * 16 + HexToNumber(text[31]));
 
         return hash;
     }

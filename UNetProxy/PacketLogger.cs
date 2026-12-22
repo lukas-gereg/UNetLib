@@ -109,7 +109,7 @@ internal sealed class PacketLogger(IAnsiConsole console, ConnectionConfig config
 
         console.WriteLine(info);
 
-        var bytes = reader.ReadBytes((int)(end - reader.Position));
+        var bytes = reader.ReadBytes((int) (end - reader.Position));
 
         if (combined)
         {
@@ -211,7 +211,7 @@ internal sealed class PacketLogger(IAnsiConsole console, ConnectionConfig config
             string name;
             if (type == MsgType.Command)
             {
-                prefix = $"Server Command: CmdHash={(int)reader.ReadPackedUInt32()}, ";
+                prefix = $"Server Command: CmdHash={(int) reader.ReadPackedUInt32()}, ";
                 name = "CmdBuffer";
             }
             else

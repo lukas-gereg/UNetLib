@@ -30,7 +30,7 @@ internal sealed class ClientRegistry
     public UNetClient Add(UNetServer server, ConnectionRequest request)
     {
         var packet = request.Packet;
-        var session = (ushort)Random.Shared.Next(1, ushort.MaxValue);
+        var session = (ushort) Random.Shared.Next(1, ushort.MaxValue);
 
         while (_activeIds.Contains(_nextId))
         {

@@ -23,7 +23,7 @@ public class CrcMessage : IMessageBase
 
     public void Serialize(NetworkWriter writer)
     {
-        writer.Write(checked((ushort)Scripts.Count));
+        writer.Write(checked((ushort) Scripts.Count));
 
         foreach (var script in Scripts)
         {
