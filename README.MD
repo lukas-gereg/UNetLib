@@ -49,6 +49,25 @@ Set `ConnectionConfig.PacketSize` to match Unity before starting the server. The
 
 Use `ReliableFragmented` for larger messages. Match `FragmentSize` on both peers and allow 20 bytes of headers per fragment. UNetLib limits outgoing messages to 128 fragments because larger groups crashed the Unity 5.5 player in testing. With the default 500-byte fragments, the maximum payload is 64,000 bytes. An oversized send throws `SocketException` with `SocketError.MessageSize` before it takes a reliable ID or enters the queue.
 
+## Buffer limits
+
+Set these `ConnectionConfig` limits before starting the server. Each peer has separate send and receive budgets.
+
+| Retained data | Count limit | Payload limit |
+| --- | --- | --- |
+| Waiting and deferred sends | `MaxQueuedMessages` (4,096) | `MaxQueuedBytes` (16 MiB) |
+| Out-of-order messages and fragments awaiting assembly | `MaxBufferedReceiveMessages` (4,096) | `MaxBufferedReceiveBytes` (16 MiB) |
+
+An outgoing multi-fragment message reserves space for the whole payload before sending its first fragment. The send limits exclude packets already in the transmission window. Unity 5.5 expects fragment group IDs to cycle from 1 through 255 on each `ReliableFragmented` channel. The ID advances only after the socket accepts the last fragment.
+
+If a new send exceeds either limit, the call throws `SocketException` with `SocketError.NoBufferSpaceAvailable`. Previously accepted messages stay queued. Slow down the producer and retry the rejected message after the queue drains.
+
+If the socket rejects the first fragment during an immediate send, the exception reaches the caller. Once any fragment has been sent, the library keeps the message at the front of the queue and retries the unsent fragment on the next `Update()`. This includes `MessageSize` errors. Do not resubmit a partially sent message. Duplicate ACKs and additional timer checks cannot repeat a failed queued send within the same update. `ResendTimeout` governs retransmissions after the socket accepts a datagram.
+
+Two consecutive `MessageSize` rejections of the same datagram close the connection with Unity's `MessageToLong` reason. This also applies to retransmissions of unacknowledged messages. Before risking a second rejection on a retransmission, the server checks again for a queued ACK, allowing up to one socket receive buffer beyond read-ahead. A successful send clears that datagram's previous size error.
+
+In-order messages can still be delivered when the receive budget is full. Reassembly counts each retained fragment. Allow space for the largest complete message and any other messages that can be in flight at the same time. When a later message starts on the same channel, the receiver releases older fragments if the remaining gaps in reliable IDs cannot hold the missing pieces. If another frame requires more storage than the budget allows, the server closes that peer with `NoResources` before acknowledging the excess frame.
+
 ## UNetProxy
 
 The proxy keeps a forwarding socket for each client endpoint. A temporary UDP port refusal during a server restart leaves the socket listening for replies. Traffic in either direction resets the proxy's idle timer. By default, the proxy closes idle sockets after 60 seconds at the next cleanup check. Checks run at half the timeout interval or every 10 seconds, whichever is shorter. Use `--idle-timeout <SECONDS>` to set a positive whole number of seconds. This setting is independent of the server's `DisconnectTimeout`.
