@@ -25,13 +25,8 @@ public sealed class UdpSession : IDisposable, IAsyncDisposable
         get { return Volatile.Read(ref _lastActivity); }
     }
 
-    public UdpSession(
-        IPEndPoint clientEndPoint,
-        IPEndPoint targetEndPoint,
-        UdpClient clientListener,
-        ConnectionConfig connectionConfig,
-        CancellationTokenSource parentCts,
-        ProxySettings settings)
+    public UdpSession(IPEndPoint clientEndPoint, IPEndPoint targetEndPoint, UdpClient clientListener,
+        ConnectionConfig connectionConfig, CancellationTokenSource parentCts, ProxySettings settings)
     {
         _clientEndPoint = clientEndPoint;
         _targetEndPoint = targetEndPoint;

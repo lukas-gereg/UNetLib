@@ -14,7 +14,9 @@ namespace UNetLib;
 public class UNetClient
 {
     private readonly ushort _remoteConnectionId;
+
     private readonly ushort _sessionId;
+
     private readonly ushort _pingSessionId;
 
     private readonly BaseChannel[] _channels;
@@ -67,23 +69,16 @@ public class UNetClient
         get { return _packetAcks; }
     }
 
-    public UNetClient(
-        UNetServer server,
-        IPEndPoint remoteEndPoint,
-        ushort connectionId,
-        ushort remoteConnectionId,
-        ushort sessionId,
-        ushort remoteSessionId)
+    public UNetClient(UNetServer server, IPEndPoint remoteEndPoint, ushort connectionId, ushort remoteConnectionId,
+        ushort sessionId, ushort remoteSessionId)
     {
         Server = server;
         RemoteEndPoint = remoteEndPoint;
         ConnectionId = connectionId;
         _remoteConnectionId = remoteConnectionId;
-
         _sessionId = sessionId;
         RemoteSessionId = remoteSessionId;
         _pingSessionId = ConnectionUtils.CalculateRemoteSessionId(remoteSessionId);
-
         _channels = new BaseChannel[Config.Channels.Count];
 
         for (byte i = 0; i < _channels.Length; i++)
@@ -428,7 +423,7 @@ public class UNetClient
         try
         {
             var frame = buffer.AsSpan(0, payload.Length + 4);
-            BinaryPrimitives.WriteUInt16LittleEndian(frame, (ushort)payload.Length);
+            BinaryPrimitives.WriteUInt16LittleEndian(frame, (ushort) payload.Length);
             BinaryPrimitives.WriteInt16LittleEndian(frame[2..], type);
 
             payload.CopyTo(frame[4..]);
@@ -490,11 +485,9 @@ public class UNetClient
             RequestType = SystemPacket.SystemRequestType.Ping,
             PacketId = NextPacketId(),
             SessionId = _sessionId,
-
             LocalConnectionId = ConnectionId,
             RemoteConnectionId = _remoteConnectionId,
-
-            SentPingTime = (uint)Environment.TickCount,
+            SentPingTime = (uint) Environment.TickCount,
             AckPingTime = incomingPing?.SentPingTime ?? 0,
 
             // No local clock correction or drop-rate estimates are available.
@@ -506,8 +499,7 @@ public class UNetClient
         SendSystemPacket(packet);
     }
 
-    internal void SendDisconnect(
-        DisconnectPacket.DisconnectReason reason = DisconnectPacket.DisconnectReason.Ok)
+    internal void SendDisconnect(DisconnectPacket.DisconnectReason reason = DisconnectPacket.DisconnectReason.Ok)
     {
         var packet = new DisconnectPacket
         {
@@ -515,10 +507,8 @@ public class UNetClient
             RequestType = SystemPacket.SystemRequestType.Disconnect,
             PacketId = 0,
             SessionId = _sessionId,
-
             LocalConnectionId = ConnectionId,
             RemoteConnectionId = _remoteConnectionId,
-
             LibVersion = 16777472,
             Reason = reason
         };
