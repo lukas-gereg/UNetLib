@@ -6,6 +6,6 @@ public static class ConnectionUtils
     {
         var highByte = clientSessionId >> 8;
         var lowByte = (clientSessionId & 0x00FF) << 8;
-        return (ushort) (lowByte | highByte);
+        return (ushort)(lowByte | highByte);
     }
 }

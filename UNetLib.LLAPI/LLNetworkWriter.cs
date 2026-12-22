@@ -13,6 +13,12 @@ public class LLNetworkWriter
         _writer = new BinaryWriter(_stream);
     }
 
+    internal void Reset()
+    {
+        _stream.SetLength(0);
+        _stream.Position = 0;
+    }
+
     public byte[] ToArray()
     {
         return _stream.ToArray();

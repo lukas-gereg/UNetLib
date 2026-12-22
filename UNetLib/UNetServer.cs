@@ -221,9 +221,7 @@ public class UNetServer
             Reason = reason
         };
 
-        var writer = new LLNetworkWriter();
-        disconnectPacket.Serialize(writer);
-        Send(remoteEndPoint, writer.ToArray());
+        Send(remoteEndPoint, MessageSerializer.Serialize(disconnectPacket));
     }
 
     private ushort GetNextConnectionId()

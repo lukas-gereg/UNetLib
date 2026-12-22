@@ -1,4 +1,7 @@
+using System.Buffers;
+using System.Buffers.Binary;
 using System.Net;
+using System.Net.Sockets;
 using UNetLib.Channel;
 using UNetLib.HLAPI;
 using UNetLib.HLAPI.Messages;
@@ -209,22 +212,36 @@ public class UNetClient
 
     public void SendByChannel(short type, IMessageBase message, byte channelId)
     {
-        var msgWriter = new NetworkWriter();
-        message.Serialize(msgWriter);
-        SendByChannel(type, msgWriter, channelId);
+        SendMessage(type, MessageSerializer.Serialize(message), channelId);
     }
 
     public void SendByChannel(short type, NetworkWriter networkWriter, byte channelId)
     {
-        var msgBuffer = networkWriter.ToArray();
-        var size = (ushort) msgBuffer.Length;
+        SendMessage(type, networkWriter.ToArray(), channelId);
+    }
 
-        var writer = new NetworkWriter();
-        writer.Write(size);
-        writer.Write(type);
-        writer.Write(msgBuffer);
+    private void SendMessage(short type, byte[] payload, byte channelId)
+    {
+        if (payload.Length > ushort.MaxValue)
+        {
+            throw new SocketException((int)SocketError.MessageSize);
+        }
 
-        SendByChannel(writer.ToArray(), channelId);
+        var buffer = ArrayPool<byte>.Shared.Rent(payload.Length + 4);
+
+        try
+        {
+            var frame = buffer.AsSpan(0, payload.Length + 4);
+            BinaryPrimitives.WriteUInt16LittleEndian(frame, (ushort)payload.Length);
+            BinaryPrimitives.WriteInt16LittleEndian(frame[2..], type);
+
+            payload.CopyTo(frame[4..]);
+            SendByChannel(frame.ToArray(), channelId);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
     }
 
     public void Disconnect(DisconnectPacket.DisconnectReason reason = DisconnectPacket.DisconnectReason.Ok)
@@ -287,9 +304,7 @@ public class UNetClient
             RemoteSessionId = _pingSessionId
         };
 
-        var writer = new LLNetworkWriter();
-        packet.Serialize(writer);
-        Send(writer);
+        Send(MessageSerializer.Serialize(packet));
     }
 
     internal void SendDisconnect(DisconnectPacket.DisconnectReason reason = DisconnectPacket.DisconnectReason.Ok)
@@ -306,9 +321,7 @@ public class UNetClient
             Reason = reason
         };
 
-        var writer = new LLNetworkWriter();
-        packet.Serialize(writer);
-        Send(writer);
+        Send(MessageSerializer.Serialize(packet));
     }
 
     public enum ConnectionState

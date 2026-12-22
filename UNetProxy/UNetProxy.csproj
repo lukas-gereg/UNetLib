@@ -9,6 +9,7 @@
     </PropertyGroup>
 
     <ItemGroup>
+        <InternalsVisibleTo Include="UNetLib.Tests" />
         <ProjectReference Include="..\UNetLib.HLAPI\UNetLib.HLAPI.csproj" />
         <ProjectReference Include="..\UNetLib.LLAPI\UNetLib.LLAPI.csproj" />
     </ItemGroup>

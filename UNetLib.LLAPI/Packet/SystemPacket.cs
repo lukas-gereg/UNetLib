@@ -3,16 +3,19 @@ namespace UNetLib.LLAPI.Packet;
 public abstract class SystemPacket : PacketBaseHeader
 {
     public SystemRequestType RequestType { get; set; }
+
     /// <summary>
     /// The packet ID.
     /// This is incremented by 1 for each packet sent on a connection.
     /// Both client and server maintain their own packet ID counters.
     /// </summary>
     public ushort PacketId { get; set; }
+
     /// <summary>
     /// This is a random number that is different on both client and server.
     /// </summary>
     public ushort SessionId { get; set; }
+
     /// <summary>
     /// <para>
     /// The local connection ID.
@@ -22,6 +25,7 @@ public abstract class SystemPacket : PacketBaseHeader
     /// <para>On serverbound packets, it appears to always be 1.</para>
     /// </summary>
     public ushort LocalConnectionId { get; set; }
+
     /// <summary>
     /// <para>
     /// The remote connection ID.

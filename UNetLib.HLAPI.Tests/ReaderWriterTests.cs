@@ -1,454 +1,337 @@
 using System.Drawing;
 using System.Numerics;
+using UNetLib.HLAPI.Messages;
 
 namespace UNetLib.HLAPI.Tests;
 
 public class ReaderWriterTests
 {
     [Test]
-    public async Task ReadWrite_Char_IsSymmetrical()
+    public async Task SizedBytes_WritesCountFollowedByTheEntireBuffer()
     {
-        // Arrange
         var writer = new NetworkWriter();
-        const char originalValue = 'A';
+        writer.WriteBytesAndSize([1, 2, 99], 2);
+        writer.Write("🎮");
 
-        // Act
-        writer.Write(originalValue);
-        var buffer = writer.ToArray();
-        var reader = new NetworkReader(buffer);
-        var readValue = reader.ReadChar();
+        // The count controls the prefix only. The caller must trim unused bytes.
+        var wire = writer.ToArray();
+        await Assert.That(wire.AsSpan(0, 5).SequenceEqual(new byte[] { 2, 0, 1, 2, 99 })).IsTrue();
 
-        // Assert
-        await Assert.That(readValue).IsEqualTo(originalValue);
+        var reader = new NetworkReader(wire);
+        await Assert.That(reader.ReadBytesAndSize()!.SequenceEqual(new byte[] { 1, 2 })).IsTrue();
+        await Assert.That(reader.ReadByte()).IsEqualTo((byte)99);
+        await Assert.That(reader.ReadString()).IsEqualTo("🎮");
+        await Assert.That(reader.Position).IsEqualTo(reader.Length);
+    }
+
+    [Test]
+    public async Task PackedIntegers_MatchWireBytesAtWidthChanges()
+    {
+        (ulong Value, string Bytes)[] samples =
+        [
+            (240, "F0"), (241, "F101"), (2287, "F8FF"), (2288, "F90000"),
+            (67823, "F9FFFF"), (67824, "FAF00801"), (1UL << 24, "FB00000001"),
+            (1UL << 32, "FC0000000001"), (1UL << 40, "FD000000000001"),
+            (1UL << 48, "FE00000000000001"), (ulong.MaxValue, "FFFFFFFFFFFFFFFFFF")
+        ];
+
+        foreach (var (value, bytes) in samples)
+        {
+            var writer = new NetworkWriter();
+            writer.WritePackedUInt64(value);
+            var actual = writer.ToArray();
+
+            await Assert.That(Convert.ToHexString(actual)).IsEqualTo(bytes);
+            await Assert.That(new NetworkReader(actual).ReadPackedUInt64()).IsEqualTo(value);
+        }
+    }
+
+    [Test]
+    public async Task ReusedMessages_ClearOptionalAndRepeatedFields()
+    {
+        var crc = new CrcMessage();
+        crc.AddScript("old", 0);
+        crc.Deserialize(new NetworkReader([0, 0]));
+
+        await Assert.That(crc.Scripts.Count).IsEqualTo(0);
+
+        var spawn = new ObjectSpawnMessage { Rotation = Quaternion.Identity };
+        spawn.Deserialize(new NetworkReader(new byte[31]));
+
+        await Assert.That(spawn.Rotation).IsNull();
+
+        var scene = new ObjectSpawnSceneMessage();
+        scene.Deserialize(new NetworkReader(new byte[16]));
+
+        await Assert.That(scene.Payload.Length).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task Char_UsesUtf8AndPreservesNextField()
+    {
+        var writer = new NetworkWriter();
+        writer.Write('\u00e9');
+        writer.Write('\u016a');
+        writer.Write((byte)0xab);
+
+        byte[] wire = [0xc3, 0xa9, 0xc5, 0xaa, 0xab];
+
+        await Assert.That(writer.ToArray().SequenceEqual(wire)).IsTrue();
+
+        var reader = new NetworkReader(wire);
+
+        await Assert.That(reader.ReadChar()).IsEqualTo('\u00e9');
+        await Assert.That(reader.ReadChar()).IsEqualTo('\u016a');
+        await Assert.That(reader.ReadByte()).IsEqualTo((byte)0xab);
     }
 
     [Test]
     public async Task ReadWrite_Byte_IsSymmetrical()
     {
-        // Arrange
-        var writer = new NetworkWriter();
-        const byte originalValue = 123;
+        const byte expected = 123;
+        var reader = ReadBack(writer => writer.Write(expected));
 
-        // Act
-        writer.Write(originalValue);
-        var buffer = writer.ToArray();
-        var reader = new NetworkReader(buffer);
-        var readValue = reader.ReadByte();
-
-        // Assert
-        await Assert.That(readValue).IsEqualTo(originalValue);
+        await Assert.That(reader.ReadByte()).IsEqualTo(expected);
     }
 
     [Test]
     public async Task ReadWrite_SByte_IsSymmetrical()
     {
-        // Arrange
-        var writer = new NetworkWriter();
-        const sbyte originalValue = -100;
+        const sbyte expected = -100;
+        var reader = ReadBack(writer => writer.Write(expected));
 
-        // Act
-        writer.Write(originalValue);
-        var buffer = writer.ToArray();
-        var reader = new NetworkReader(buffer);
-        var readValue = reader.ReadSByte();
-
-        // Assert
-        await Assert.That(readValue).IsEqualTo(originalValue);
+        await Assert.That(reader.ReadSByte()).IsEqualTo(expected);
     }
 
     [Test]
     public async Task ReadWrite_Boolean_IsSymmetrical()
     {
-        // Arrange
-        var writer = new NetworkWriter();
-        const bool originalValue = true;
+        const bool expected = true;
+        var reader = ReadBack(writer => writer.Write(expected));
 
-        // Act
-        writer.Write(originalValue);
-        var buffer = writer.ToArray();
-        var reader = new NetworkReader(buffer);
-        var readValue = reader.ReadBoolean();
-
-        // Assert
-        await Assert.That(readValue).IsEqualTo(originalValue);
+        await Assert.That(reader.ReadBoolean()).IsEqualTo(expected);
     }
 
     [Test]
     public async Task ReadWrite_ByteArray_IsSymmetrical()
     {
-        // Arrange
-        var writer = new NetworkWriter();
-        var originalValue = new byte[] { 1, 2, 3, 4, 5 };
+        var expected = new byte[] { 1, 2, 3, 4, 5 };
+        var reader = ReadBack(writer => writer.Write(expected));
 
-        // Act
-        writer.Write(originalValue);
-        var buffer = writer.ToArray();
-        var reader = new NetworkReader(buffer);
-        var readValue = reader.ReadBytes(originalValue.Length);
-
-        // Assert
-        await Assert.That(readValue).IsEquivalentTo(originalValue);
+        await Assert.That(reader.ReadBytes(expected.Length)).IsEquivalentTo(expected);
     }
 
     [Test]
     public async Task ReadWrite_Int16_IsSymmetrical()
     {
-        // Arrange
-        var writer = new NetworkWriter();
-        const short originalValue = 12345;
+        const short expected = 12345;
+        var reader = ReadBack(writer => writer.Write(expected));
 
-        // Act
-        writer.Write(originalValue);
-        var buffer = writer.ToArray();
-        var reader = new NetworkReader(buffer);
-        var readValue = reader.ReadInt16();
-
-        // Assert
-        await Assert.That(readValue).IsEqualTo(originalValue);
+        await Assert.That(reader.ReadInt16()).IsEqualTo(expected);
     }
 
     [Test]
     public async Task ReadWrite_UInt16_IsSymmetrical()
     {
-        // Arrange
-        var writer = new NetworkWriter();
-        const ushort originalValue = 12345;
+        const ushort expected = 12345;
+        var reader = ReadBack(writer => writer.Write(expected));
 
-        // Act
-        writer.Write(originalValue);
-        var buffer = writer.ToArray();
-        var reader = new NetworkReader(buffer);
-        var readValue = reader.ReadUInt16();
-
-        // Assert
-        await Assert.That(readValue).IsEqualTo(originalValue);
+        await Assert.That(reader.ReadUInt16()).IsEqualTo(expected);
     }
 
     [Test]
     public async Task ReadWrite_Int32_IsSymmetrical()
     {
-        // Arrange
-        var writer = new NetworkWriter();
-        const int originalValue = 123456789;
+        const int expected = 123456789;
+        var reader = ReadBack(writer => writer.Write(expected));
 
-        // Act
-        writer.Write(originalValue);
-        var buffer = writer.ToArray();
-        var reader = new NetworkReader(buffer);
-        var readValue = reader.ReadInt32();
-
-        // Assert
-        await Assert.That(readValue).IsEqualTo(originalValue);
+        await Assert.That(reader.ReadInt32()).IsEqualTo(expected);
     }
 
     [Test]
     public async Task ReadWrite_UInt32_IsSymmetrical()
     {
-        // Arrange
-        var writer = new NetworkWriter();
-        const uint originalValue = 123456789;
+        const uint expected = 123456789;
+        var reader = ReadBack(writer => writer.Write(expected));
 
-        // Act
-        writer.Write(originalValue);
-        var buffer = writer.ToArray();
-        var reader = new NetworkReader(buffer);
-        var readValue = reader.ReadUInt32();
-
-        // Assert
-        await Assert.That(readValue).IsEqualTo(originalValue);
+        await Assert.That(reader.ReadUInt32()).IsEqualTo(expected);
     }
 
     [Test]
     public async Task ReadWrite_Int64_IsSymmetrical()
     {
-        // Arrange
-        var writer = new NetworkWriter();
-        const long originalValue = 1234567890123456789;
+        const long expected = 1234567890123456789;
+        var reader = ReadBack(writer => writer.Write(expected));
 
-        // Act
-        writer.Write(originalValue);
-        var buffer = writer.ToArray();
-        var reader = new NetworkReader(buffer);
-        var readValue = reader.ReadInt64();
-
-        // Assert
-        await Assert.That(readValue).IsEqualTo(originalValue);
+        await Assert.That(reader.ReadInt64()).IsEqualTo(expected);
     }
 
     [Test]
     public async Task ReadWrite_UInt64_IsSymmetrical()
     {
-        // Arrange
-        var writer = new NetworkWriter();
-        const ulong originalValue = 12345678901234567890;
+        const ulong expected = 12345678901234567890;
+        var reader = ReadBack(writer => writer.Write(expected));
 
-        // Act
-        writer.Write(originalValue);
-        var buffer = writer.ToArray();
-        var reader = new NetworkReader(buffer);
-        var readValue = reader.ReadUInt64();
-
-        // Assert
-        await Assert.That(readValue).IsEqualTo(originalValue);
+        await Assert.That(reader.ReadUInt64()).IsEqualTo(expected);
     }
 
     [Test]
     public async Task ReadWrite_Float_IsSymmetrical()
     {
-        // Arrange
-        var writer = new NetworkWriter();
-        const float originalValue = 123.456f;
+        const float expected = 123.456f;
+        var reader = ReadBack(writer => writer.Write(expected));
 
-        // Act
-        writer.Write(originalValue);
-        var buffer = writer.ToArray();
-        var reader = new NetworkReader(buffer);
-        var readValue = reader.ReadSingle();
-
-        // Assert
-        await Assert.That(readValue).IsEqualTo(originalValue);
+        await Assert.That(reader.ReadSingle()).IsEqualTo(expected);
     }
 
     [Test]
     public async Task ReadWrite_Double_IsSymmetrical()
     {
-        // Arrange
-        var writer = new NetworkWriter();
-        const double originalValue = 123.456789;
+        const double expected = 123.456789;
+        var reader = ReadBack(writer => writer.Write(expected));
 
-        // Act
-        writer.Write(originalValue);
-        var buffer = writer.ToArray();
-        var reader = new NetworkReader(buffer);
-        var readValue = reader.ReadDouble();
-
-        // Assert
-        await Assert.That(readValue).IsEqualTo(originalValue);
+        await Assert.That(reader.ReadDouble()).IsEqualTo(expected);
     }
 
     [Test]
     public async Task ReadWrite_PackedUInt32_IsSymmetrical()
     {
-        // Arrange
-        var writer = new NetworkWriter();
-        const uint originalValue = 300;
+        const uint expected = 300;
+        var reader = ReadBack(writer => writer.WritePackedUInt32(expected));
 
-        // Act
-        writer.WritePackedUInt32(originalValue);
-        var buffer = writer.ToArray();
-        var reader = new NetworkReader(buffer);
-        var readValue = reader.ReadPackedUInt32();
-
-        // Assert
-        await Assert.That(readValue).IsEqualTo(originalValue);
+        await Assert.That(reader.ReadPackedUInt32()).IsEqualTo(expected);
     }
 
     [Test]
     public async Task ReadWrite_PackedUInt64_IsSymmetrical()
     {
-        // Arrange
-        var writer = new NetworkWriter();
-        const ulong originalValue = 70000;
+        const ulong expected = 70000;
+        var reader = ReadBack(writer => writer.WritePackedUInt64(expected));
 
-        // Act
-        writer.WritePackedUInt64(originalValue);
-        var buffer = writer.ToArray();
-        var reader = new NetworkReader(buffer);
-        var readValue = reader.ReadPackedUInt64();
-
-        // Assert
-        await Assert.That(readValue).IsEqualTo(originalValue);
+        await Assert.That(reader.ReadPackedUInt64()).IsEqualTo(expected);
     }
 
     [Test]
     public async Task ReadWrite_String_IsSymmetrical()
     {
-        // Arrange
-        var writer = new NetworkWriter();
-        const string originalValue = "Hello, World!";
+        const string expected = "Hello, World!";
+        var reader = ReadBack(writer => writer.Write(expected));
 
-        // Act
-        writer.Write(originalValue);
-        var buffer = writer.ToArray();
-        var reader = new NetworkReader(buffer);
-        var readValue = reader.ReadString();
-
-        // Assert
-        await Assert.That(readValue).IsEqualTo(originalValue);
+        await Assert.That(reader.ReadString()).IsEqualTo(expected);
     }
 
     [Test]
     public async Task ReadWrite_Vector2_IsSymmetrical()
     {
-        // Arrange
-        var writer = new NetworkWriter();
-        var originalValue = new Vector2(1.0f, 2.0f);
+        var expected = new Vector2(1.0f, 2.0f);
+        var reader = ReadBack(writer => writer.Write(expected));
 
-        // Act
-        writer.Write(originalValue);
-        var buffer = writer.ToArray();
-        var reader = new NetworkReader(buffer);
-        var readValue = reader.ReadVector2();
-
-        // Assert
-        await Assert.That(readValue).IsEqualTo(originalValue);
+        await Assert.That(reader.ReadVector2()).IsEqualTo(expected);
     }
 
     [Test]
     public async Task ReadWrite_Vector3_IsSymmetrical()
     {
-        // Arrange
-        var writer = new NetworkWriter();
-        var originalValue = new Vector3(1.0f, 2.0f, 3.0f);
+        var expected = new Vector3(1.0f, 2.0f, 3.0f);
+        var reader = ReadBack(writer => writer.Write(expected));
 
-        // Act
-        writer.Write(originalValue);
-        var buffer = writer.ToArray();
-        var reader = new NetworkReader(buffer);
-        var readValue = reader.ReadVector3();
-
-        // Assert
-        await Assert.That(readValue).IsEqualTo(originalValue);
+        await Assert.That(reader.ReadVector3()).IsEqualTo(expected);
     }
 
     [Test]
     public async Task ReadWrite_Vector4_IsSymmetrical()
     {
-        // Arrange
-        var writer = new NetworkWriter();
-        var originalValue = new Vector4(1.0f, 2.0f, 3.0f, 4.0f);
+        var expected = new Vector4(1.0f, 2.0f, 3.0f, 4.0f);
+        var reader = ReadBack(writer => writer.Write(expected));
 
-        // Act
-        writer.Write(originalValue);
-        var buffer = writer.ToArray();
-        var reader = new NetworkReader(buffer);
-        var readValue = reader.ReadVector4();
-
-        // Assert
-        await Assert.That(readValue).IsEqualTo(originalValue);
+        await Assert.That(reader.ReadVector4()).IsEqualTo(expected);
     }
 
     [Test]
-    public async Task ReadWrite_Color_IsSymmetrical()
+    public async Task Color_StoresByteComponentsAsFloats()
     {
-        // Arrange
         var writer = new NetworkWriter();
-        var originalValue = Color.FromArgb(255, 100, 150, 200);
+        var color = Color.FromArgb(255, 255, 128, 0);
+        writer.Write(color);
 
-        // Act
-        writer.Write(originalValue);
-        var buffer = writer.ToArray();
-        var reader = new NetworkReader(buffer);
-        var readValue = reader.ReadColor();
+        // Red, green, blue and alpha are 255f, 128f, 0f and 255f.
+        var wire = Convert.FromHexString("00007F43000000430000000000007F43");
 
-        // Assert
-        await Assert.That(readValue).IsEqualTo(originalValue);
+        await Assert.That(writer.ToArray().SequenceEqual(wire)).IsTrue();
+        await Assert.That(new NetworkReader(wire).ReadColor()).IsEqualTo(color);
+
+        var floats = new NetworkWriter();
+        floats.Write(new Vector4(1f, 0.5f, 2f, 0.25f));
+
+        await Assert.That(new NetworkReader(floats.ToArray()).ReadColor())
+            .IsEqualTo(Color.FromArgb(0, 1, 0, 2));
     }
 
     [Test]
     public async Task ReadWrite_Color32_IsSymmetrical()
     {
-        // Arrange
-        var writer = new NetworkWriter();
-        var originalValue = Color.FromArgb(255, 100, 150, 200);
+        var expected = Color.FromArgb(255, 100, 150, 200);
+        var reader = ReadBack(writer => writer.Write(expected, asByte: true));
 
-        // Act
-        writer.Write(originalValue, true);
-        var buffer = writer.ToArray();
-        var reader = new NetworkReader(buffer);
-        var readValue = reader.ReadColor32();
-
-        // Assert
-        await Assert.That(readValue).IsEqualTo(originalValue);
+        await Assert.That(reader.ReadColor32()).IsEqualTo(expected);
     }
 
     [Test]
     public async Task ReadWrite_Quaternion_IsSymmetrical()
     {
-        // Arrange
-        var writer = new NetworkWriter();
-        var originalValue = new Quaternion(1.0f, 2.0f, 3.0f, 4.0f);
+        var expected = new Quaternion(1.0f, 2.0f, 3.0f, 4.0f);
+        var reader = ReadBack(writer => writer.Write(expected));
 
-        // Act
-        writer.Write(originalValue);
-        var buffer = writer.ToArray();
-        var reader = new NetworkReader(buffer);
-        var readValue = reader.ReadQuaternion();
-
-        // Assert
-        await Assert.That(readValue).IsEqualTo(originalValue);
+        await Assert.That(reader.ReadQuaternion()).IsEqualTo(expected);
     }
 
     [Test]
     public async Task ReadWrite_Matrix4x4_IsSymmetrical()
     {
-        // Arrange
-        var writer = new NetworkWriter();
-        var originalValue = new Matrix4x4(
+        var expected = new Matrix4x4(
             1.0f, 2.0f, 3.0f, 4.0f,
             5.0f, 6.0f, 7.0f, 8.0f,
             9.0f, 10.0f, 11.0f, 12.0f,
             13.0f, 14.0f, 15.0f, 16.0f);
 
-        // Act
-        writer.Write(originalValue);
-        var buffer = writer.ToArray();
-        var reader = new NetworkReader(buffer);
-        var readValue = reader.ReadMatrix4x4();
+        var reader = ReadBack(writer => writer.Write(expected));
 
-        // Assert
-        await Assert.That(readValue).IsEqualTo(originalValue);
+        await Assert.That(reader.ReadMatrix4x4()).IsEqualTo(expected);
     }
 
     [Test]
     public async Task ReadWrite_NetworkInstanceId_IsSymmetrical()
     {
-        // Arrange
-        var writer = new NetworkWriter();
-        var originalValue = new NetworkInstanceId(123456);
+        var expected = new NetworkInstanceId(123456);
+        var reader = ReadBack(writer => writer.Write(expected));
 
-        // Act
-        writer.Write(originalValue);
-        var buffer = writer.ToArray();
-        var reader = new NetworkReader(buffer);
-        var readValue = reader.ReadNetworkId();
-
-        // Assert
-        await Assert.That(readValue).IsEqualTo(originalValue);
+        await Assert.That(reader.ReadNetworkId()).IsEqualTo(expected);
     }
 
     [Test]
     public async Task ReadWrite_NetworkSceneId_IsSymmetrical()
     {
-        // Arrange
-        var writer = new NetworkWriter();
-        var originalValue = new NetworkSceneId(654321);
+        var expected = new NetworkSceneId(654321);
+        var reader = ReadBack(writer => writer.Write(expected));
 
-        // Act
-        writer.Write(originalValue);
-        var buffer = writer.ToArray();
-        var reader = new NetworkReader(buffer);
-        var readValue = reader.ReadSceneId();
-
-        // Assert
-        await Assert.That(readValue).IsEqualTo(originalValue);
+        await Assert.That(reader.ReadSceneId()).IsEqualTo(expected);
     }
 
     [Test]
     public async Task ReadWrite_NetworkHash128_IsSymmetrical()
     {
-        // Arrange
-        var writer = new NetworkWriter();
         var guid = Guid.NewGuid();
-        var originalValue = NetworkHash128.Parse(guid);
+        var expected = NetworkHash128.Parse(guid);
+        var reader = ReadBack(writer => writer.Write(expected));
 
-        // Act
-        writer.Write(originalValue);
-        var buffer = writer.ToArray();
-        var reader = new NetworkReader(buffer);
-        var readValue = reader.ReadNetworkHash128();
+        await Assert.That(reader.ReadNetworkHash128()).IsEqualTo(expected);
+    }
 
-        // Assert
-        await Assert.That(readValue).IsEqualTo(originalValue);
+    private static NetworkReader ReadBack(Action<NetworkWriter> write)
+    {
+        var writer = new NetworkWriter();
+        write(writer);
+
+        return new NetworkReader(writer.ToArray());
     }
 }
